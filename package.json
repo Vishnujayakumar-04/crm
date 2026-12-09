@@ -7,16 +7,15 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently --kill-others-on-fail -n \"FRONTEND,BACKEND\" -c \"cyan,magenta\" \"npm run dev --prefix frontend\" \"npm run dev --prefix backend\"",
-    "dev:frontend": "npm run dev --prefix frontend",
-    "dev:backend": "npm run dev --prefix backend",
-    "start:backend": "npm start --prefix backend",
-    "build:frontend": "npm run build --prefix frontend",
+    "dev": "npm run dev --prefix frontend",
     "build": "npm run build --prefix frontend",
     "preview": "npm run preview --prefix frontend",
+    "test": "npm test --prefix frontend && npm run check:shared",
+    "check:shared": "node -e \"const f=require('fs');const a=f.readFileSync('frontend/src/utils/portfolioSync.js','utf8'),b=f.readFileSync('mobile/src/utils/portfolioSync.js','utf8');if(a!==b){console.error('portfolioSync.js differs between frontend and mobile - copy one over the other');process.exit(1)}console.log('shared sync module in sync')\"",
     "electron:start": "electron .",
-    "build:win": "npm run build:frontend && electron-builder --win nsis",
-    "build:portable": "npm run build:frontend && electron-builder --win portable",
+    "electron:dev": "electron . --dev",
+    "build:win": "npm run build && electron-builder --win nsis",
+    "build:portable": "npm run build && electron-builder --win portable",
     "pack:win": "electron-builder --win --dir"
   },
   "build": {
@@ -28,10 +27,7 @@
     },
     "files": [
       "frontend/dist/**/*",
-      "dist/**/*",
-      "electron/**/*",
-      "public/**/*",
-      "frontend/public/**/*"
+      "electron/**/*"
     ],
     "win": {
       "target": [
@@ -47,22 +43,9 @@
       "shortcutName": "Portfolio CRM"
     }
   },
-  "dependencies": {
-    "firebase": "^12.19.0",
-    "lucide-react": "^1.47.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "recharts": "^3.10.1"
-  },
+  "dependencies": {},
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.20",
-    "concurrently": "^10.0.5",
     "electron": "^44.4.3",
-    "electron-builder": "^26.15.3",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.17",
-    "vite": "^6.0.5",
-    "vite-plugin-pwa": "^0.21.1"
+    "electron-builder": "^26.15.3"
   }
 }

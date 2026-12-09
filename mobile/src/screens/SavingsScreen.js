@@ -9,7 +9,8 @@ import {
   Modal,
   Alert
 } from 'react-native'
-import { fmtINR, calcFDMaturity, getDaysRemaining } from '../utils/calculations'
+import { fmtINR, getDaysRemaining, savingMaturityValue, maturityFromTenure, isFixedDeposit, todayLocal, isValidDateString } from '../utils/calculations'
+import { canonicalSavingType, parseLocalDate, newId } from '../utils/portfolioSync'
 
 export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving }) {
   const [filter, setFilter] = useState('ALL')
@@ -22,14 +23,15 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
   const [amount, setAmount] = useState('')
   const [interest, setInterest] = useState('')
   const [tenure, setTenure] = useState('12')
+  const [startDate, setStartDate] = useState('')
   const [maturityDate, setMaturityDate] = useState('')
 
   const rawSavings = portfolio?.savings || []
 
   const filteredSavings = rawSavings.filter((s) => {
     if (filter === 'ALL') return true
-    if (filter === 'FD') return s.type === 'FD'
-    return s.type !== 'FD'
+    if (filter === 'FD') return isFixedDeposit(s)
+    return !isFixedDeposit(s)
   })
 
   // Calculate totals
@@ -39,10 +41,9 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
 
   rawSavings.forEach((s) => {
     const val = parseFloat(s.amount) || 0
-    if (s.type === 'FD') {
+    if (isFixedDeposit(s)) {
       fdsPrincipal += val
-      const mat = s.maturityAmount ? parseFloat(s.maturityAmount) : calcFDMaturity(val, s.interest, s.tenure)
-      fdsMaturity += mat
+      fdsMaturity += savingMaturityValue(s) || val
     } else {
       liquidCash += val
     }
@@ -55,6 +56,7 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
     setAmount('')
     setInterest('7.1')
     setTenure('12')
+    setStartDate(todayLocal())
     setMaturityDate('')
     setModalVisible(true)
   }
@@ -62,30 +64,48 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
   function openEditModal(s) {
     setEditingId(s.id)
     setName(s.name || '')
-    setType(s.type || 'FD')
+    setType(isFixedDeposit(s) ? 'FD' : 'SAVINGS')
     setAmount(String(s.amount || ''))
-    setInterest(String(s.interest || ''))
+    setInterest(s.interest === null || s.interest === undefined ? '' : String(s.interest))
     setTenure(String(s.tenure || '12'))
-    setMaturityDate(s.maturityDate || '')
+    setStartDate(s.startDate || '')
+    setMaturityDate(s.maturity || s.maturityDate || '')
     setModalVisible(true)
   }
 
   function handleSave() {
-    if (!name.trim()) return
-    const p = parseFloat(amount) || 0
-    const r = parseFloat(interest) || 0
+    if (!name.trim()) {
+      Alert.alert('Missing name', 'Please enter the account or deposit name.')
+      return
+    }
+    const p = parseFloat(amount)
+    if (!Number.isFinite(p) || p <= 0) {
+      Alert.alert('Invalid amount', 'Please enter an amount greater than 0.')
+      return
+    }
+    const isFD = type === 'FD'
+    const start = (startDate || '').trim() || todayLocal()
+    const typedMaturity = (maturityDate || '').trim()
+    if (isFD && !isValidDateString(start)) {
+      Alert.alert('Invalid start date', 'Use the format YYYY-MM-DD, e.g. 2026-04-01.')
+      return
+    }
+    if (isFD && typedMaturity && !isValidDateString(typedMaturity)) {
+      Alert.alert('Invalid maturity date', 'Use the format YYYY-MM-DD, e.g. 2027-03-31.')
+      return
+    }
     const m = parseFloat(tenure) || 12
-    const maturityAmount = type === 'FD' ? calcFDMaturity(p, r, m) : p
 
+    // Same shape as the web app: startDate + maturity (no undefined values)
     const newSaving = {
-      id: editingId || 's_' + Date.now(),
+      id: editingId || newId(),
       name: name.trim(),
-      type,
+      type: isFD ? 'Fixed Deposit' : 'Savings Account',
       amount: p,
-      interest: r,
-      tenure: m,
-      maturityAmount,
-      maturityDate: maturityDate || undefined
+      interest: isFD ? parseFloat(interest) || 0 : null,
+      startDate: isFD ? start : null,
+      maturity: isFD ? typedMaturity || maturityFromTenure(start, m) : null,
+      tenure: isFD ? m : null
     }
     onSaveSaving(newSaving)
     setModalVisible(false)
@@ -144,12 +164,13 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
           </View>
         ) : (
           filteredSavings.map((s) => {
-            const isFD = s.type === 'FD'
+            const isFD = isFixedDeposit(s)
             const p = parseFloat(s.amount) || 0
             const r = parseFloat(s.interest) || 0
-            const m = parseFloat(s.tenure) || 12
-            const maturityVal = s.maturityAmount ? parseFloat(s.maturityAmount) : calcFDMaturity(p, r, m)
-            const daysLeft = s.maturityDate ? getDaysRemaining(s.maturityDate) : null
+            const maturityVal = savingMaturityValue(s) || p
+            const maturityStr = s.maturity || s.maturityDate || null
+            const daysLeft = maturityStr ? getDaysRemaining(maturityStr) : null
+            const typeLabel = canonicalSavingType(s.type)
 
             return (
               <TouchableOpacity
@@ -161,7 +182,7 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardName}>{s.name}</Text>
                     <Text style={styles.cardType}>
-                      {isFD ? `Fixed Deposit • ${r}% p.a.` : 'Savings Account'}
+                      {isFD ? `Fixed Deposit • ${r}% p.a.` : `${typeLabel}${r ? ` • ${r}% p.a.` : ''}`}
                     </Text>
                   </View>
                   <View style={[styles.typeBadge, isFD ? styles.fdBadge : styles.sbBadge]}>
@@ -189,7 +210,7 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
                 {isFD && daysLeft !== null && (
                   <View style={styles.matRow}>
                     <Text style={styles.matDate}>
-                      Maturity: {new Date(s.maturityDate).toLocaleDateString()}
+                      Maturity: {parseLocalDate(maturityStr)?.toLocaleDateString('en-IN') || maturityStr}
                     </Text>
                     <Text style={[styles.daysLeftBadge, daysLeft <= 30 && { color: '#f59e0b' }]}>
                       {daysLeft > 0 ? `${daysLeft} days remaining` : 'Matured'}
@@ -274,10 +295,19 @@ export default function SavingsScreen({ portfolio, onSaveSaving, onDeleteSaving 
                   </View>
                 </View>
 
-                <Text style={styles.modalLabel}>MATURITY DATE (YYYY-MM-DD)</Text>
+                <Text style={styles.modalLabel}>START DATE (YYYY-MM-DD)</Text>
                 <TextInput
                   style={styles.modalInput}
-                  placeholder="e.g. 2027-03-31"
+                  placeholder={todayLocal()}
+                  placeholderTextColor="#64748b"
+                  value={startDate}
+                  onChangeText={setStartDate}
+                />
+
+                <Text style={styles.modalLabel}>MATURITY DATE (optional — from tenure if blank)</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  placeholder={maturityFromTenure(startDate || todayLocal(), tenure) || 'YYYY-MM-DD'}
                   placeholderTextColor="#64748b"
                   value={maturityDate}
                   onChangeText={setMaturityDate}

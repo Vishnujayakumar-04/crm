@@ -10,6 +10,7 @@ import {
   Alert
 } from 'react-native'
 import { fmtINR, fmtPercent } from '../utils/calculations'
+import { canonicalHoldingType, newId } from '../utils/portfolioSync'
 
 export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHolding }) {
   const [filter, setFilter] = useState('ALL')
@@ -19,7 +20,7 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
   // Form state
   const [name, setName] = useState('')
   const [ticker, setTicker] = useState('')
-  const [type, setType] = useState('EQUITY')
+  const [type, setType] = useState('Stock')
   const [qty, setQty] = useState('')
   const [buy, setBuy] = useState('')
   const [current, setCurrent] = useState('')
@@ -28,7 +29,7 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
   const rawHoldings = portfolio?.holdings || []
 
   const filteredHoldings = rawHoldings.filter((h) => {
-    const matchesFilter = filter === 'ALL' || h.type === filter
+    const matchesFilter = filter === 'ALL' || canonicalHoldingType(h.type) === filter
     const matchesSearch =
       !search.trim() ||
       (h.name && h.name.toLowerCase().includes(search.toLowerCase())) ||
@@ -54,7 +55,7 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
     setEditingId(null)
     setName('')
     setTicker('')
-    setType('EQUITY')
+    setType('Stock')
     setQty('')
     setBuy('')
     setCurrent('')
@@ -65,7 +66,7 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
     setEditingId(h.id)
     setName(h.name || '')
     setTicker(h.ticker || '')
-    setType(h.type || 'EQUITY')
+    setType(canonicalHoldingType(h.type))
     setQty(String(h.qty || ''))
     setBuy(String(h.buy || ''))
     setCurrent(String(h.current || ''))
@@ -73,15 +74,29 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
   }
 
   function handleSave() {
-    if (!name.trim()) return
+    if (!name.trim()) {
+      Alert.alert('Missing name', 'Please enter the stock or fund name.')
+      return
+    }
+    const numQty = parseFloat(qty)
+    const numBuy = parseFloat(buy)
+    if (!Number.isFinite(numQty) || numQty <= 0) {
+      Alert.alert('Invalid quantity', 'Quantity must be greater than 0.')
+      return
+    }
+    if (!Number.isFinite(numBuy) || numBuy < 0) {
+      Alert.alert('Invalid price', 'Please enter a valid buy price.')
+      return
+    }
+    const numCurrent = parseFloat(current)
     const newHolding = {
-      id: editingId || 'h_' + Date.now(),
+      id: editingId || newId(),
       name: name.trim(),
       ticker: (ticker || name.slice(0, 4)).trim().toUpperCase(),
       type,
-      qty: parseFloat(qty) || 1,
-      buy: parseFloat(buy) || 0,
-      current: parseFloat(current) || parseFloat(buy) || 0
+      qty: numQty,
+      buy: numBuy,
+      current: Number.isFinite(numCurrent) && numCurrent > 0 ? numCurrent : numBuy
     }
     onSaveHolding(newHolding)
     setModalVisible(false)
@@ -114,14 +129,14 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
 
       {/* Filter Tabs */}
       <View style={styles.filtersRow}>
-        {['ALL', 'EQUITY', 'MF'].map((cat) => (
+        {['ALL', 'Stock', 'Mutual Fund'].map((cat) => (
           <TouchableOpacity
             key={cat}
             style={[styles.filterChip, filter === cat && styles.filterChipActive]}
             onPress={() => setFilter(cat)}
           >
             <Text style={[styles.filterChipText, filter === cat && styles.filterChipTextActive]}>
-              {cat === 'ALL' ? 'All Assets' : cat === 'EQUITY' ? 'Stocks' : 'Mutual Funds'}
+              {cat === 'ALL' ? 'All Assets' : cat === 'Stock' ? 'Stocks' : 'Mutual Funds'}
             </Text>
           </TouchableOpacity>
         ))}
@@ -169,8 +184,8 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
                     <Text style={styles.ticker}>{h.ticker || h.name}</Text>
                     <Text style={styles.name} numberOfLines={1}>{h.name}</Text>
                   </View>
-                  <View style={[styles.typeBadge, h.type === 'MF' ? styles.mfBadge : styles.eqBadge]}>
-                    <Text style={styles.typeText}>{h.type === 'MF' ? 'Mutual Fund' : 'Stock'}</Text>
+                  <View style={[styles.typeBadge, canonicalHoldingType(h.type) === 'Mutual Fund' ? styles.mfBadge : styles.eqBadge]}>
+                    <Text style={styles.typeText}>{canonicalHoldingType(h.type)}</Text>
                   </View>
                 </View>
 
@@ -201,18 +216,18 @@ export default function HoldingsScreen({ portfolio, onSaveHolding, onDeleteHoldi
             <Text style={styles.modalLabel}>TYPE</Text>
             <View style={styles.modalTypeRow}>
               <TouchableOpacity
-                style={[styles.typeOpt, type === 'EQUITY' && styles.typeOptActive]}
-                onPress={() => setType('EQUITY')}
+                style={[styles.typeOpt, type === 'Stock' && styles.typeOptActive]}
+                onPress={() => setType('Stock')}
               >
-                <Text style={[styles.typeOptText, type === 'EQUITY' && styles.typeOptTextActive]}>
+                <Text style={[styles.typeOptText, type === 'Stock' && styles.typeOptTextActive]}>
                   Equity / Stock
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.typeOpt, type === 'MF' && styles.typeOptActive]}
-                onPress={() => setType('MF')}
+                style={[styles.typeOpt, type === 'Mutual Fund' && styles.typeOptActive]}
+                onPress={() => setType('Mutual Fund')}
               >
-                <Text style={[styles.typeOptText, type === 'MF' && styles.typeOptTextActive]}>
+                <Text style={[styles.typeOptText, type === 'Mutual Fund' && styles.typeOptTextActive]}>
                   Mutual Fund
                 </Text>
               </TouchableOpacity>

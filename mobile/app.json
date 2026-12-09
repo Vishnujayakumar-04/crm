@@ -16,7 +16,8 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.portfoliocrm.app"
+      "bundleIdentifier": "com.portfoliocrm.app",
+      "buildNumber": "1"
     },
     "android": {
       "package": "com.portfoliocrm.app",
@@ -32,11 +33,6 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    },
-    "extra": {
-      "eas": {
-        "projectId": "portfolio-crm"
-      }
     }
   }
 }

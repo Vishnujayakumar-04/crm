@@ -11,7 +11,8 @@ import {
   KeyboardAvoidingView,
   Platform
 } from 'react-native'
-import { fmtINR, computeCashFlowSummary } from '../utils/calculations'
+import { fmtINR, computeCashFlowSummary, todayLocal, isValidDateString } from '../utils/calculations'
+import { newId } from '../utils/portfolioSync'
 
 const EXPENSE_CATEGORIES = [
   'Food',
@@ -80,7 +81,7 @@ export default function ExpensesScreen({
   const [editingExpense, setEditingExpense] = useState(null)
   const [expenseAmount, setExpenseAmount] = useState('')
   const [expenseCategory, setExpenseCategory] = useState(EXPENSE_CATEGORIES[0])
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [expenseDate, setExpenseDate] = useState(() => todayLocal())
   const [expenseDesc, setExpenseDesc] = useState('')
   const [expensePayment, setExpensePayment] = useState('UPI')
 
@@ -88,7 +89,7 @@ export default function ExpensesScreen({
   const [editingIncome, setEditingIncome] = useState(null)
   const [incomeAmount, setIncomeAmount] = useState('')
   const [incomeCategory, setIncomeCategory] = useState(INCOME_CATEGORIES[0])
-  const [incomeDate, setIncomeDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [incomeDate, setIncomeDate] = useState(() => todayLocal())
   const [incomeDesc, setIncomeDesc] = useState('')
 
   // Summary
@@ -129,14 +130,14 @@ export default function ExpensesScreen({
       setEditingExpense(item)
       setExpenseAmount(String(item.amount || ''))
       setExpenseCategory(item.category || EXPENSE_CATEGORIES[0])
-      setExpenseDate(item.date || new Date().toISOString().split('T')[0])
+      setExpenseDate(item.date || todayLocal())
       setExpenseDesc(item.description || '')
       setExpensePayment(item.paymentMethod || 'UPI')
     } else {
       setEditingExpense(null)
       setExpenseAmount('')
       setExpenseCategory(EXPENSE_CATEGORIES[0])
-      setExpenseDate(new Date().toISOString().split('T')[0])
+      setExpenseDate(todayLocal())
       setExpenseDesc('')
       setExpensePayment('UPI')
     }
@@ -149,19 +150,18 @@ export default function ExpensesScreen({
       Alert.alert('Validation Error', 'Amount must be greater than ₹0.')
       return
     }
-    if (!expenseDate) {
-      Alert.alert('Validation Error', 'Please select a valid date.')
+    if (!isValidDateString(expenseDate)) {
+      Alert.alert('Validation Error', 'Enter the date as YYYY-MM-DD, e.g. ' + todayLocal())
       return
     }
 
     const payload = {
-      id: editingExpense?.id || 'exp_' + Date.now(),
+      id: editingExpense?.id || newId(),
       amount: amt,
       category: expenseCategory,
-      date: expenseDate,
+      date: expenseDate.trim(),
       description: expenseDesc.trim(),
-      paymentMethod: expensePayment,
-      updatedAt: new Date().toISOString()
+      paymentMethod: expensePayment
     }
 
     onSaveExpense(payload)
@@ -185,13 +185,13 @@ export default function ExpensesScreen({
       setEditingIncome(item)
       setIncomeAmount(String(item.amount || ''))
       setIncomeCategory(item.category || INCOME_CATEGORIES[0])
-      setIncomeDate(item.date || new Date().toISOString().split('T')[0])
+      setIncomeDate(item.date || todayLocal())
       setIncomeDesc(item.description || '')
     } else {
       setEditingIncome(null)
       setIncomeAmount('')
       setIncomeCategory(INCOME_CATEGORIES[0])
-      setIncomeDate(new Date().toISOString().split('T')[0])
+      setIncomeDate(todayLocal())
       setIncomeDesc('')
     }
     setIsIncomeModalOpen(true)
@@ -203,14 +203,17 @@ export default function ExpensesScreen({
       Alert.alert('Validation Error', 'Amount must be greater than ₹0.')
       return
     }
+    if (!isValidDateString(incomeDate)) {
+      Alert.alert('Validation Error', 'Enter the date as YYYY-MM-DD, e.g. ' + todayLocal())
+      return
+    }
 
     const payload = {
-      id: editingIncome?.id || 'inc_' + Date.now(),
+      id: editingIncome?.id || newId(),
       amount: amt,
       category: incomeCategory,
-      date: incomeDate,
-      description: incomeDesc.trim(),
-      updatedAt: new Date().toISOString()
+      date: incomeDate.trim(),
+      description: incomeDesc.trim()
     }
 
     onSaveIncome(payload)

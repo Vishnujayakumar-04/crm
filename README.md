@@ -1,92 +1,94 @@
-# Portfolio CRM — Personal Wealth & Investment Manager
+# Portfolio CRM — Personal Wealth Manager
 
-A mobile-first, high-end personal wealth management application for Indian equities, mutual funds, ETFs, emergency reserves, fixed deposits, and alternative assets. Powered by **React 18**, **Vite 6**, **Tailwind CSS**, **Recharts**, and **Firebase Authentication & Cloud Firestore**.
+A private tracker for shares, mutual funds, savings, fixed deposits, expenses and income.
+One Firebase account, three apps that stay in sync:
 
----
+| App | Folder | Stack |
+|---|---|---|
+| Web + installable PWA | `frontend/` | React 18, Vite 6, Tailwind, Recharts |
+| Windows desktop | `electron/` (wraps `frontend/dist`) | Electron |
+| Android / iOS | `mobile/` | Expo (React Native) |
 
-## Key Features
-
-- **Full Firebase Authentication**: Secure Sign In, Sign Up, Forgot Password email dispatch, and action-code password reset handling.
-- **Two-Tier Synchronization**: Instant offline PWA performance with browser cache + automatic cloud backup across devices via Google Cloud Firestore.
-- **User Data Isolation**: Multi-tenant per-user data scoping (`users/{uid}`) with automated zero-loss migration for legacy local portfolios.
-- **Modern Fintech Visual Identity**: Warm orange/amber palette, DM Sans & Manrope typography, crisp cards, dark mode toggle, and micro-interactions.
-- **Shares & Mutual Funds Tracker**: P&L tracking, inline quick price editing, modal position manager, multi-column sorting, and asset type filtering.
-- **Savings & Fixed Deposits Tracker**: Quarterly compounding maturity calculation (`A = P * (1 + r / 400)^(4 * t)`), remaining days countdown alerts, and category filtering.
-- **Asset Class Allocation**: Dynamic Recharts Donut chart with category weight progress meters.
-- **Analytics & Health Reports**: Portfolio diversification score, weighted fixed yield, and gainer/drawdown analysis.
-- **Data Portability**: Full JSON backup export and import for disaster recovery.
-- **Progressive Web App (PWA)**: Auto-updating service worker precache with standalone app install support for Android, iOS, Windows, and macOS.
+Data lives in Cloud Firestore at `users/{uid}` (field `portfolio`), protected by `firestore.rules`
+so each account can only read and write its own document.
 
 ---
 
-## Local Setup & Development
+## Quick start
 
-### Prerequisites
-- **Node.js**: v18.0.0 or newer
-- **npm**: v9.0.0 or newer
-
-### Installation
 ```bash
-npm install
-```
-
-### Environment Configuration
-The application is pre-configured with your Firebase project in `.env.local`:
-```env
-VITE_FIREBASE_API_KEY=AIzaSyCklW75pWdpTOaxiVIz8OFRNR7EaaUuD14
-VITE_FIREBASE_AUTH_DOMAIN=vishnucrm-90dcc.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=vishnucrm-90dcc
-VITE_FIREBASE_STORAGE_BUCKET=vishnucrm-90dcc.firebasestorage.app
-VITE_FIREBASE_MESSAGING_SENDER_ID=231097803577
-VITE_FIREBASE_APP_ID=1:231097803577:web:3915b51f22046dc1aabee8
-VITE_FIREBASE_MEASUREMENT_ID=G-3ZXEX83M0X
-```
-
-### Run Development Server
-```bash
+# web app (http://localhost:5173)
+cd frontend && npm install && cd ..
 npm run dev
-```
-Open [http://localhost:5173](http://localhost:5173) in your browser.
 
-### Production Build
+# tests (sync engine + shared-module check)
+npm test
+```
+
+Firebase config: the web app has the project's config built in. To point it at a different
+Firebase project, copy `frontend/.env.example` to `frontend/.env.local` and fill it in.
+(Firebase web config values are public identifiers, not secrets; security comes from `firestore.rules`.)
+
+## Desktop (Windows)
+
 ```bash
-npm run build
-npm run preview
+npm install              # electron + electron-builder
+npm run electron:dev     # loads the Vite dev server (run `npm run dev` first)
+npm run build:win        # builds frontend/dist, then an NSIS installer in dist-electron/
+npm run build:portable   # single portable .exe
 ```
-Output bundle is generated in `dist/` with optimized code splitting for vendor, Recharts, Lucide icons, and Firebase.
 
----
+## Mobile
 
-## Security & Cloud Firestore Rules
+See [mobile/README.md](mobile/README.md). Short version:
 
-The application uses the security rules configured in `firestore.rules`:
-```javascript
-rules_version = '2';
-
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // User-isolated security rule: users can only access their own portfolio data
-    match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-
-    // Default fallback rule
-    match /{document=**} {
-      allow read, write: if request.time < timestamp.date(2026, 10, 19);
-    }
-  }
-}
+```bash
+cd mobile
+npm install
+npx expo start                                   # dev, scan QR with Expo Go
+npx eas-cli init                                 # first time: links an EAS project id
+npx eas-cli build -p android --profile preview   # installable APK
 ```
 
 ---
 
-## Deployment Options
+## How sync works (important)
 
-### Vercel / Netlify / Cloudflare Pages
-- **Build Command**: `npm run build`
-- **Output Directory**: `dist`
-- **Environment Variables**: Add the variables from `.env.local` to your hosting project settings.
+All apps share one data model and merge logic: `frontend/src/utils/portfolioSync.js`
+(an identical copy lives in `mobile/src/utils/` — `npm run check:shared` verifies they match).
+
+- Every record has `createdAt` / `updatedAt`. Deleting a record leaves a tombstone in `portfolio.deleted`.
+- Edits are saved on the device first (localStorage / AsyncStorage), so the app works offline.
+- Changes are pushed with a Firestore **transaction** that merges record-by-record with the latest
+  cloud copy: the newer edit wins, deletes propagate, and a stale or empty device can never wipe
+  newer data.
+- A live listener pulls changes made on your other devices.
+- Signing out pushes pending changes, then removes this device's cached copy.
+
+The whole portfolio is one Firestore document (1 MB limit). The app warns at ~900 KB; a large
+profile photo or many years of expenses are the usual causes.
+
+## Firestore rules
+
+Deploy `firestore.rules` from the Firebase console (Firestore → Rules) or with the Firebase CLI:
+
+```bash
+firebase deploy --only firestore:rules
+```
+
+## Backups
+
+Profile → Export backup downloads a JSON file. Import validates every record and asks before
+replacing data (the import then syncs to all devices).
+
+## Project layout
+
+```
+frontend/           web app (also the source for the desktop app)
+  src/App.jsx         app shell, sync engine, data handlers
+  src/components/     tabs, modals, auth pages
+  src/utils/          portfolioSync.js (shared), storage.js, firebase.js
+electron/           desktop wrapper (main.cjs, preload.cjs)
+mobile/             Expo app (App.js sync engine, src/screens, src/utils)
+firestore.rules     per-user security rules
+```

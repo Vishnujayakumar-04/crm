@@ -11,15 +11,14 @@ if (!gotTheLock) {
 let mainWindow = null
 
 function getDistIndexPath() {
-  const frontendDist = path.join(__dirname, '../frontend/dist/index.html')
-  if (fs.existsSync(frontendDist)) return frontendDist
-  return path.join(__dirname, '../dist/index.html')
+  return path.join(__dirname, '../frontend/dist/index.html')
 }
 
 function getAppIconPath() {
-  const frontendIcon = path.join(__dirname, '../frontend/public/icons/icon-512.png')
-  if (fs.existsSync(frontendIcon)) return frontendIcon
-  return path.join(__dirname, '../public/icons/icon-512.png')
+  // frontend/public is copied into frontend/dist at build time
+  const builtIcon = path.join(__dirname, '../frontend/dist/icons/icon-512.png')
+  if (fs.existsSync(builtIcon)) return builtIcon
+  return path.join(__dirname, '../frontend/public/icons/icon-512.png')
 }
 
 function createMainWindow() {
@@ -88,10 +87,6 @@ function createMainWindow() {
     {
       label: 'Help',
       submenu: [
-        {
-          label: 'Documentation & Support',
-          click: () => shell.openExternal('https://github.com')
-        },
         {
           label: 'About Portfolio CRM',
           click: () => {

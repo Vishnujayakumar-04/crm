@@ -6,6 +6,7 @@ import {
   ScrollView
 } from 'react-native'
 import { fmtINR } from '../utils/calculations'
+import { canonicalHoldingType, canonicalSavingType } from '../utils/portfolioSync'
 
 export default function AllocationScreen({ portfolio }) {
   const holdings = portfolio?.holdings || []
@@ -17,7 +18,7 @@ export default function AllocationScreen({ portfolio }) {
   holdings.forEach((h) => {
     const q = parseFloat(h.qty) || 0
     const val = q * (parseFloat(h.current) || parseFloat(h.buy) || 0)
-    if (h.type === 'MF') {
+    if (canonicalHoldingType(h.type) === 'Mutual Fund') {
       mfTotal += val
     } else {
       equityTotal += val
@@ -29,7 +30,7 @@ export default function AllocationScreen({ portfolio }) {
 
   savings.forEach((s) => {
     const val = parseFloat(s.amount) || 0
-    if (s.type === 'FD') {
+    if (['Fixed Deposit', 'Recurring Deposit', 'PPF'].includes(canonicalSavingType(s.type))) {
       fdsTotal += val
     } else {
       cashTotal += val

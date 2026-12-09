@@ -1,9 +1,21 @@
-// Financial calculations module for Portfolio CRM Mobile
+// Financial calculations for Portfolio CRM Mobile.
+// Built on the shared data model (portfolioSync.js) so numbers match the web app.
+import {
+  canonicalSavingType,
+  estimateMaturity,
+  parseLocalDate,
+  addMonths,
+  toLocalDateString,
+  todayLocal,
+  isValidDateString
+} from './portfolioSync'
 
-export function fmtINR(val) {
-  if (val === null || val === undefined || isNaN(val)) return '₹0'
-  const num = Math.round(val)
-  return '₹' + num.toLocaleString('en-IN')
+export { todayLocal, isValidDateString, toLocalDateString }
+
+export function fmtINR(val, decimals = 0) {
+  const num = Number(val)
+  if (!Number.isFinite(num)) return '₹0'
+  return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: Math.max(decimals, 2) })
 }
 
 export function fmtPercent(val) {
@@ -12,10 +24,11 @@ export function fmtPercent(val) {
   return `${sign}${val.toFixed(2)}%`
 }
 
+export const isFixedDeposit = (s) => canonicalSavingType(s?.type) === 'Fixed Deposit'
+
 /**
- * Standard Indian Banking Quarterly Compounding formula for Fixed Deposits:
- * A = P * (1 + r / 400)^(4 * t)
- * where t = tenure in years (tenureMonths / 12)
+ * FD maturity from principal, rate and tenure in months (quarterly compounding).
+ * Used by the add/edit form preview.
  */
 export function calcFDMaturity(principal, rate, tenureMonths) {
   const P = parseFloat(principal) || 0
@@ -23,19 +36,27 @@ export function calcFDMaturity(principal, rate, tenureMonths) {
   const m = parseFloat(tenureMonths) || 12
   if (P <= 0) return 0
   if (r <= 0) return P
-  const t = m / 12
-  const maturity = P * Math.pow(1 + r / 400, 4 * t)
-  return Math.round(maturity)
+  return Math.round(P * Math.pow(1 + r / 400, 4 * (m / 12)))
+}
+
+/** Maturity value of a saved deposit record (same rules as web; null when not applicable). */
+export function savingMaturityValue(s) {
+  return estimateMaturity(s.type, s.amount, s.interest, s.startDate || todayLocal(), s.maturity)
 }
 
 export function getDaysRemaining(maturityDate) {
-  if (!maturityDate) return null
+  const mat = parseLocalDate(maturityDate)
+  if (!mat) return null
   const now = new Date()
   now.setHours(0, 0, 0, 0)
-  const mat = new Date(maturityDate)
   mat.setHours(0, 0, 0, 0)
-  const diffTime = mat.getTime() - now.getTime()
-  return Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+  return Math.round((mat.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+}
+
+/** Maturity date string from a start date + tenure in months. */
+export function maturityFromTenure(startDate, tenureMonths) {
+  const d = addMonths(startDate || todayLocal(), parseFloat(tenureMonths) || 0)
+  return d ? toLocalDateString(d) : null
 }
 
 export function computePortfolioSummary(holdings = [], savings = []) {
@@ -56,15 +77,16 @@ export function computePortfolioSummary(holdings = [], savings = []) {
 
   savings.forEach((s) => {
     const amount = parseFloat(s.amount) || 0
-    if (s.type === 'FD') {
+    if (isFixedDeposit(s)) {
       fdsPrincipalTotal += amount
-      const mat = s.maturityAmount ? parseFloat(s.maturityAmount) : calcFDMaturity(amount, s.interest, s.tenure)
-      fdsMaturityTotal += mat
+      fdsMaturityTotal += savingMaturityValue(s) || amount
     } else {
       savingsAccountsTotal += amount
     }
   })
 
+  investedHoldings = Math.round(investedHoldings * 100) / 100
+  currentHoldings = Math.round(currentHoldings * 100) / 100
   const totalSavings = savingsAccountsTotal + fdsPrincipalTotal
   const totalNetWorth = currentHoldings + totalSavings
   const totalInvested = investedHoldings + totalSavings
@@ -85,34 +107,36 @@ export function computePortfolioSummary(holdings = [], savings = []) {
   }
 }
 
-export function computeCashFlowSummary(income = [], expenses = [], period = 'This Month') {
+/** Period range — identical rules to the web app (periods end today; dates are local). */
+function rangeForPeriod(period) {
   const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   let start = new Date(now.getFullYear(), now.getMonth(), 1)
-  let end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999)
-
+  let end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
   if (period === 'Last Month') {
     start = new Date(now.getFullYear(), now.getMonth() - 1, 1)
     end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999)
   } else if (period === '3 Months') {
-    start = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate())
+    start = addMonths(today, -3)
   } else if (period === 'All') {
     start = new Date(2000, 0, 1)
+    end = new Date(2100, 0, 1)
+  }
+  return { start, end }
+}
+
+export function computeCashFlowSummary(income = [], expenses = [], period = 'This Month') {
+  const { start, end } = rangeForPeriod(period)
+  const inRange = (item) => {
+    const d = parseLocalDate(item.date)
+    return Boolean(d) && d >= start && d <= end
   }
 
-  const filteredIncome = (income || []).filter((i) => {
-    if (!i.date) return false
-    const d = new Date(i.date)
-    return d >= start && d <= end
-  })
+  const filteredIncome = (income || []).filter(inRange)
+  const filteredExpenses = (expenses || []).filter(inRange)
 
-  const filteredExpenses = (expenses || []).filter((e) => {
-    if (!e.date) return false
-    const d = new Date(e.date)
-    return d >= start && d <= end
-  })
-
-  const totalIncome = filteredIncome.reduce((s, i) => s + (parseFloat(i.amount) || 0), 0)
-  const totalExpenses = filteredExpenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0)
+  const totalIncome = Math.round(filteredIncome.reduce((s, i) => s + (parseFloat(i.amount) || 0), 0) * 100) / 100
+  const totalExpenses = Math.round(filteredExpenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0) * 100) / 100
   const remaining = totalIncome - totalExpenses
   const savingsRate = totalIncome > 0 ? Math.max(0, (remaining / totalIncome) * 100) : 0
 

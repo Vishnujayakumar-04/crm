@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { X, TrendingUp, AlertCircle, Calendar, Hash, Tag, DollarSign } from 'lucide-react'
-import { holdingTypes, fmtINR, newId } from '../utils/storage'
+import { holdingTypes, fmtINR, newId, todayLocal } from '../utils/storage'
 
 export default function HoldingModal({ isOpen, onClose, onSave, initialData }) {
   const [name, setName] = useState('')
@@ -67,7 +67,7 @@ export default function HoldingModal({ isOpen, onClose, onSave, initialData }) {
       qty: numQty,
       buy: numBuy,
       current: numCurrent,
-      buyDate: buyDate || new Date().toISOString().split('T')[0]
+      buyDate: buyDate || todayLocal()
     })
     onClose()
   }

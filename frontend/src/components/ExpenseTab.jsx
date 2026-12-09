@@ -44,7 +44,10 @@ import {
   paymentMethods,
   getDateRangeForPeriod,
   filterByPeriod,
-  computeCashFlowSummary
+  computeCashFlowSummary,
+  todayLocal,
+  toLocalDateString,
+  parseLocalDate
 } from '../utils/storage'
 import ExpenseModal from './ExpenseModal'
 import IncomeModal from './IncomeModal'
@@ -76,8 +79,8 @@ export default function ExpenseTab({
 }) {
   const [selectedPeriod, setSelectedPeriod] = useState('This Month')
   const [customRange, setCustomRange] = useState({
-    start: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0],
-    end: new Date().toISOString().split('T')[0]
+    start: toLocalDateString(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
+    end: todayLocal()
   })
 
   // List view mode: 'expenses' or 'income'
@@ -190,8 +193,8 @@ export default function ExpenseTab({
     }
 
     expenses.forEach((item) => {
-      if (!item.date) return
-      const d = new Date(item.date)
+      const d = parseLocalDate(item.date)
+      if (!d) return
       const key = d.toLocaleString('en-US', { month: 'short', year: '2-digit' })
       if (monthsMap[key]) {
         monthsMap[key].expenses += Number(item.amount) || 0
@@ -199,8 +202,8 @@ export default function ExpenseTab({
     })
 
     income.forEach((item) => {
-      if (!item.date) return
-      const d = new Date(item.date)
+      const d = parseLocalDate(item.date)
+      if (!d) return
       const key = d.toLocaleString('en-US', { month: 'short', year: '2-digit' })
       if (monthsMap[key]) {
         monthsMap[key].income += Number(item.amount) || 0

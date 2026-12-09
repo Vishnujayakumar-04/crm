@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   StyleSheet,
   View,
@@ -6,14 +6,27 @@ import {
   SafeAreaView,
   StatusBar,
   ActivityIndicator,
-  TouchableOpacity
+  TouchableOpacity,
+  Alert
 } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import {
   onMobileAuthChange,
-  saveMobilePortfolio,
-  loadMobilePortfolio
+  logoutMobile,
+  subscribeToPortfolio,
+  pushPortfolio,
+  updateAccountDisplayName,
+  PortfolioTooLargeError
 } from './src/firebaseConfig'
+import {
+  applyLocalChange,
+  mergePortfolios,
+  emptyPortfolio,
+  normalizePortfolio,
+  portfolioFingerprint,
+  profileWithAccountDefaults,
+  newId
+} from './src/utils/portfolioSync'
 import AuthScreen from './src/screens/AuthScreen'
 import DashboardScreen from './src/screens/DashboardScreen'
 import HoldingsScreen from './src/screens/HoldingsScreen'
@@ -30,226 +43,296 @@ import {
   User as UserIcon
 } from 'lucide-react-native'
 
-const DEFAULT_PORTFOLIO = {
-  profile: { name: 'Investor' },
-  holdings: [],
-  savings: [],
-  expenses: [],
-  income: [],
-  activities: []
+const PUSH_DEBOUNCE_MS = 1200
+const RETRY_INTERVAL_MS = 30000
+const cacheKey = (uid) => `portfolio_${uid}`
+const dirtyKey = (uid) => `portfolio_${uid}_dirty`
+
+function activity(type, title, subtitle, amount, status, positive) {
+  return {
+    id: newId(),
+    timestamp: Date.now(),
+    type,
+    title,
+    subtitle,
+    amount: Number(amount) || 0,
+    status,
+    positive
+  }
 }
 
 export default function App() {
   const [user, setUser] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [currentTab, setCurrentTab] = useState('Dashboard')
-  const [portfolio, setPortfolio] = useState(DEFAULT_PORTFOLIO)
+  const [portfolio, setPortfolio] = useState(emptyPortfolio)
   const [refreshing, setRefreshing] = useState(false)
+  // 'synced' | 'syncing' | 'offline' | 'error'
+  const [syncState, setSyncState] = useState('synced')
 
-  // Listen to Firebase Auth state
-  useEffect(() => {
-    const unsubscribe = onMobileAuthChange(async (firebaseUser) => {
-      setUser(firebaseUser)
-      if (firebaseUser) {
-        // 1. Try to load local cached data
-        try {
-          const cached = await AsyncStorage.getItem(`portfolio_${firebaseUser.uid}`)
-          if (cached) {
-            setPortfolio(JSON.parse(cached))
-          }
-        } catch (e) {
-          console.warn('AsyncStorage read error', e)
-        }
+  // Sync bookkeeping (refs so async callbacks always see the latest values)
+  const portfolioRef = useRef(portfolio)
+  const uidRef = useRef(null)
+  const ownerRef = useRef(null) // uid that `portfolio` belongs to
+  const cloudReadyRef = useRef(false)
+  const dirtyRef = useRef(false)
+  const pushTimerRef = useRef(null)
+  const pushingRef = useRef(false)
+  const pushAgainRef = useRef(false)
+  portfolioRef.current = portfolio
 
-        // 2. Sync with Cloud Firestore
-        try {
-          const cloudData = await loadMobilePortfolio(firebaseUser.uid)
-          if (cloudData && (cloudData.holdings?.length > 0 || cloudData.savings?.length > 0)) {
-            setPortfolio(cloudData)
-            await AsyncStorage.setItem(`portfolio_${firebaseUser.uid}`, JSON.stringify(cloudData))
-          }
-        } catch (e) {
-          console.warn('Cloud sync on login error', e)
-        }
-      } else {
-        setPortfolio(DEFAULT_PORTFOLIO)
+  function setDirty(uid, dirty) {
+    dirtyRef.current = dirty
+    if (!uid) return
+    const op = dirty ? AsyncStorage.setItem(dirtyKey(uid), '1') : AsyncStorage.removeItem(dirtyKey(uid))
+    op.catch(() => {})
+  }
+
+  async function pushNow({ manual = false } = {}) {
+    const uid = uidRef.current
+    if (!uid) return false
+    if (!cloudReadyRef.current && !manual) return false
+    if (pushingRef.current) {
+      pushAgainRef.current = true
+      return false
+    }
+    pushingRef.current = true
+    setSyncState('syncing')
+    const pushed = portfolioRef.current
+    try {
+      const merged = await pushPortfolio(uid, pushed)
+      if (uidRef.current !== uid) return false
+      const localNow = portfolioRef.current
+      const next = mergePortfolios(localNow, merged)
+      if (portfolioFingerprint(next) !== portfolioFingerprint(localNow)) {
+        portfolioRef.current = next
+        setPortfolio(next)
       }
+      if (localNow === pushed) setDirty(uid, false)
+      else pushAgainRef.current = true
+      setSyncState('synced')
+      return true
+    } catch (err) {
+      console.warn('Cloud sync failed:', err)
+      if (err instanceof PortfolioTooLargeError) {
+        Alert.alert('Cloud storage almost full', 'Export a backup from the web app and remove old expenses or the profile photo.')
+      }
+      setSyncState('error')
+      return false
+    } finally {
+      pushingRef.current = false
+      if (pushAgainRef.current) {
+        pushAgainRef.current = false
+        schedulePush()
+      }
+    }
+  }
+
+  function schedulePush() {
+    clearTimeout(pushTimerRef.current)
+    pushTimerRef.current = setTimeout(() => {
+      pushNow()
+    }, PUSH_DEBOUNCE_MS)
+  }
+
+  /** Apply a LOCAL edit. All data handlers go through this. */
+  function updatePortfolio(updater) {
+    const uid = uidRef.current
+    if (!uid) return
+    setPortfolio((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      return applyLocalChange(prev, next)
+    })
+    setDirty(uid, true)
+    schedulePush()
+  }
+
+  // Auth state
+  useEffect(() => {
+    const unsubscribe = onMobileAuthChange((firebaseUser) => {
+      setUser(firebaseUser)
       setAuthLoading(false)
     })
-
     return () => unsubscribe()
   }, [])
 
-  // Auto-save whenever portfolio data changes
-  async function updatePortfolio(updater) {
-    setPortfolio((curr) => {
-      const updated = typeof updater === 'function' ? updater(curr) : updater
-      if (user?.uid) {
-        AsyncStorage.setItem(`portfolio_${user.uid}`, JSON.stringify(updated)).catch(() => {})
-        saveMobilePortfolio(user.uid, updated).catch(() => {})
-      }
-      return updated
-    })
-  }
+  // Load this user's cache, then subscribe to live cloud changes
+  const currentUid = user?.uid || null
+  useEffect(() => {
+    let cancelled = false
+    let unsubscribe = () => {}
+    clearTimeout(pushTimerRef.current)
+    uidRef.current = currentUid
+    cloudReadyRef.current = false
+    dirtyRef.current = false
 
-  // Refresh handler (pull to refresh or cloud sync button)
+    if (!currentUid) {
+      ownerRef.current = null
+      const empty = emptyPortfolio()
+      portfolioRef.current = empty
+      setPortfolio(empty)
+      return undefined
+    }
+
+    ;(async () => {
+      let local = emptyPortfolio()
+      try {
+        const [cached, dirtyFlag] = await Promise.all([
+          AsyncStorage.getItem(cacheKey(currentUid)),
+          AsyncStorage.getItem(dirtyKey(currentUid))
+        ])
+        if (cached) local = normalizePortfolio(JSON.parse(cached))
+        dirtyRef.current = dirtyFlag === '1'
+      } catch (e) {
+        console.warn('AsyncStorage read error', e)
+      }
+      if (cancelled) return
+      ownerRef.current = currentUid
+      portfolioRef.current = local
+      setPortfolio(local)
+      setSyncState('syncing')
+
+      unsubscribe = subscribeToPortfolio(
+        currentUid,
+        ({ portfolio: cloud, account }) => {
+          if (uidRef.current !== currentUid) return
+          const localNow = portfolioRef.current
+          const merged = cloud ? mergePortfolios(localNow, cloud) : localNow
+          const withProfile = { ...merged, profile: profileWithAccountDefaults(merged.profile, account) }
+          portfolioRef.current = withProfile
+          setPortfolio(withProfile)
+          cloudReadyRef.current = true
+
+          const hasContent = ['holdings', 'savings', 'expenses', 'income'].some((k) => withProfile[k].length > 0)
+          const differsFromCloud = cloud ? portfolioFingerprint(merged) !== portfolioFingerprint(cloud) : hasContent
+          if (differsFromCloud || dirtyRef.current) schedulePush()
+          else if (!pushingRef.current) setSyncState('synced')
+        },
+        () => setSyncState('error')
+      )
+    })()
+
+    // Retry unsynced changes periodically (e.g. after coming back online)
+    const retry = setInterval(() => {
+      if (uidRef.current && dirtyRef.current && !pushingRef.current) pushNow()
+    }, RETRY_INTERVAL_MS)
+
+    return () => {
+      cancelled = true
+      unsubscribe()
+      clearInterval(retry)
+      clearTimeout(pushTimerRef.current)
+    }
+  }, [currentUid])
+
+  // Persist every change on the device immediately (offline-safe)
+  useEffect(() => {
+    const uid = uidRef.current
+    if (uid && ownerRef.current === uid) {
+      AsyncStorage.setItem(cacheKey(uid), JSON.stringify(portfolio)).catch(() => {})
+    }
+  }, [portfolio])
+
+  /** "Sync Now" / pull-to-refresh: two-way merge with the cloud. Resolves true on success. */
   async function handleRefresh() {
-    if (!user?.uid) return
+    if (!user?.uid) return false
     setRefreshing(true)
     try {
-      const cloudData = await loadMobilePortfolio(user.uid)
-      if (cloudData) {
-        setPortfolio(cloudData)
-        await AsyncStorage.setItem(`portfolio_${user.uid}`, JSON.stringify(cloudData))
-      }
-    } catch (e) {
-      console.warn('Refresh error', e)
+      return await pushNow({ manual: true })
     } finally {
       setRefreshing(false)
     }
   }
 
-  // Holdings actions
+  async function handleLogout() {
+    const uid = uidRef.current
+    if (uid && dirtyRef.current) {
+      const ok = await pushNow({ manual: true })
+      if (!ok) {
+        const proceed = await new Promise((resolve) =>
+          Alert.alert(
+            'Unsynced changes',
+            'Some changes have not reached the cloud yet (you may be offline). Signing out will remove them from this phone.',
+            [
+              { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+              { text: 'Sign out anyway', style: 'destructive', onPress: () => resolve(true) }
+            ]
+          )
+        )
+        if (!proceed) return
+      }
+    }
+    clearTimeout(pushTimerRef.current)
+    uidRef.current = null
+    ownerRef.current = null
+    if (uid) {
+      await AsyncStorage.multiRemove([cacheKey(uid), dirtyKey(uid)]).catch(() => {})
+    }
+    try {
+      await logoutMobile()
+    } catch (err) {
+      console.warn('Logout error', err)
+    }
+    setUser(null)
+    setCurrentTab('Dashboard')
+  }
+
+  // Generic upsert used by all record types; applyLocalChange keeps unknown fields on edit
+  function upsert(collection, record, activityFor) {
+    updatePortfolio((curr) => {
+      const list = curr[collection] || []
+      const exists = list.some((r) => r.id === record.id)
+      const nextList = exists ? list.map((r) => (r.id === record.id ? record : r)) : [record, ...list]
+      const act = activityFor(exists)
+      return {
+        ...curr,
+        [collection]: nextList,
+        activities: act ? [act, ...(curr.activities || [])] : curr.activities
+      }
+    })
+  }
+
+  function remove(collection, id) {
+    updatePortfolio((curr) => ({
+      ...curr,
+      [collection]: (curr[collection] || []).filter((r) => r.id !== id)
+    }))
+  }
+
   function handleSaveHolding(holding) {
-    updatePortfolio((curr) => {
-      const exists = (curr.holdings || []).some((h) => h.id === holding.id)
-      const newHoldings = exists
-        ? curr.holdings.map((h) => (h.id === holding.id ? holding : h))
-        : [holding, ...(curr.holdings || [])]
-
-      const act = {
-        id: 'act_' + Date.now(),
-        type: exists ? 'UPDATE' : 'BUY',
-        title: `${exists ? 'Updated' : 'Added'} ${holding.name}`,
-        details: `${holding.qty} units @ ₹${holding.buy}`,
-        amount: (holding.qty || 1) * (holding.buy || 0),
-        time: 'Just now',
-        status: 'Completed'
-      }
-
-      return {
-        ...curr,
-        holdings: newHoldings,
-        activities: [act, ...(curr.activities || [])].slice(0, 20)
-      }
-    })
+    upsert('holdings', holding, (exists) =>
+      activity(exists ? 'UPDATE' : 'BUY', `${exists ? 'Edited' : 'Bought'} ${holding.name}`, `${holding.qty} units @ ₹${holding.buy}`, (holding.qty || 0) * (holding.buy || 0), exists ? 'Updated' : 'Added', true))
   }
 
-  function handleDeleteHolding(id) {
-    updatePortfolio((curr) => ({
-      ...curr,
-      holdings: (curr.holdings || []).filter((h) => h.id !== id)
-    }))
-  }
-
-  // Savings actions
   function handleSaveSaving(saving) {
-    updatePortfolio((curr) => {
-      const exists = (curr.savings || []).some((s) => s.id === saving.id)
-      const newSavings = exists
-        ? curr.savings.map((s) => (s.id === saving.id ? saving : s))
-        : [saving, ...(curr.savings || [])]
-
-      const act = {
-        id: 'act_' + Date.now(),
-        type: 'SAVINGS',
-        title: `${exists ? 'Updated' : 'Created'} ${saving.name}`,
-        details: `${saving.type}${saving.interest ? ` @ ${saving.interest}% p.a.` : ''}`,
-        amount: saving.amount,
-        time: 'Just now',
-        status: 'Completed'
-      }
-
-      return {
-        ...curr,
-        savings: newSavings,
-        activities: [act, ...(curr.activities || [])].slice(0, 20)
-      }
-    })
+    upsert('savings', saving, (exists) =>
+      activity('SAVINGS', `${exists ? 'Edited' : 'Added'} ${saving.name}`, `${saving.type}${saving.interest ? ` (${saving.interest}% p.a.)` : ''}`, saving.amount, exists ? 'Updated' : 'Added', true))
   }
 
-  function handleDeleteSaving(id) {
-    updatePortfolio((curr) => ({
-      ...curr,
-      savings: (curr.savings || []).filter((s) => s.id !== id)
-    }))
-  }
-
-  // Expense actions
   function handleSaveExpense(expense) {
-    updatePortfolio((curr) => {
-      const exists = (curr.expenses || []).some((e) => e.id === expense.id)
-      const newExpenses = exists
-        ? curr.expenses.map((e) => (e.id === expense.id ? expense : e))
-        : [expense, ...(curr.expenses || [])]
-
-      const act = {
-        id: 'act_' + Date.now(),
-        type: 'EXPENSE',
-        title: `${exists ? 'Updated' : 'Added'} ${expense.category || 'Expense'}`,
-        details: expense.notes || expense.paymentMethod || 'Expense',
-        amount: parseFloat(expense.amount) || 0,
-        time: 'Just now',
-        status: 'Completed'
-      }
-
-      return {
-        ...curr,
-        expenses: newExpenses,
-        activities: [act, ...(curr.activities || [])].slice(0, 20)
-      }
-    })
+    upsert('expenses', expense, (exists) =>
+      activity('EXPENSE', `${exists ? 'Edited' : 'Spent on'} ${expense.category || 'Expense'}`, expense.description || expense.paymentMethod || 'Expense', expense.amount, exists ? 'Updated' : 'Logged', false))
   }
 
-  function handleDeleteExpense(id) {
-    updatePortfolio((curr) => ({
-      ...curr,
-      expenses: (curr.expenses || []).filter((e) => e.id !== id)
-    }))
-  }
-
-  // Income actions
   function handleSaveIncome(inc) {
-    updatePortfolio((curr) => {
-      const exists = (curr.income || []).some((i) => i.id === inc.id)
-      const newIncome = exists
-        ? curr.income.map((i) => (i.id === inc.id ? inc : i))
-        : [inc, ...(curr.income || [])]
-
-      const act = {
-        id: 'act_' + Date.now(),
-        type: 'INCOME',
-        title: `${exists ? 'Updated' : 'Added'} ${inc.source || inc.category || 'Income'}`,
-        details: inc.notes || 'Income Credited',
-        amount: parseFloat(inc.amount) || 0,
-        time: 'Just now',
-        status: 'Completed'
-      }
-
-      return {
-        ...curr,
-        income: newIncome,
-        activities: [act, ...(curr.activities || [])].slice(0, 20)
-      }
-    })
-  }
-
-  function handleDeleteIncome(id) {
-    updatePortfolio((curr) => ({
-      ...curr,
-      income: (curr.income || []).filter((i) => i.id !== id)
-    }))
+    upsert('income', inc, (exists) =>
+      activity('INCOME', `${exists ? 'Edited' : 'Received'} ${inc.category || 'Income'}`, inc.description || inc.category || 'Income', inc.amount, exists ? 'Updated' : 'Received', true))
   }
 
   function handleUpdateProfile(profileData) {
     updatePortfolio((curr) => ({
       ...curr,
-      profile: {
-        ...(curr.profile || {}),
-        ...profileData
-      }
+      profile: { ...(curr.profile || {}), ...profileData }
     }))
+    if (profileData.name && profileData.name !== user?.displayName) {
+      updateAccountDisplayName(profileData.name)
+    }
   }
+
+  const handleDeleteHolding = (id) => remove('holdings', id)
+  const handleDeleteSaving = (id) => remove('savings', id)
+  const handleDeleteExpense = (id) => remove('expenses', id)
+  const handleDeleteIncome = (id) => remove('income', id)
 
   if (authLoading) {
     return (
@@ -320,7 +403,8 @@ export default function App() {
             portfolio={portfolio}
             onUpdateProfile={handleUpdateProfile}
             onForceSync={handleRefresh}
-            onLogout={() => setUser(null)}
+            onLogout={handleLogout}
+            syncState={syncState}
           />
         )}
       </View>

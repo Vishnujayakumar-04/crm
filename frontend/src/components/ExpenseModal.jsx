@@ -10,14 +10,14 @@ import {
   Wallet,
   Plus
 } from 'lucide-react'
-import { defaultExpenseCategories, paymentMethods, newId } from '../utils/storage'
+import { defaultExpenseCategories, paymentMethods, newId, todayLocal } from '../utils/storage'
 
 export default function ExpenseModal({ isOpen, onClose, onSave, initialData }) {
   const [amount, setAmount] = useState('')
   const [category, setCategory] = useState(defaultExpenseCategories[0])
   const [customCategory, setCustomCategory] = useState('')
   const [isCustomCategory, setIsCustomCategory] = useState(false)
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [date, setDate] = useState(() => todayLocal())
   const [description, setDescription] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('UPI')
   const [notes, setNotes] = useState('')
@@ -37,7 +37,7 @@ export default function ExpenseModal({ isOpen, onClose, onSave, initialData }) {
           setIsCustomCategory(true)
           setCustomCategory(initialData.category || '')
         }
-        setDate(initialData.date || new Date().toISOString().split('T')[0])
+        setDate(initialData.date || todayLocal())
         setDescription(initialData.description || '')
         setPaymentMethod(initialData.paymentMethod || 'UPI')
         setNotes(initialData.notes || '')
@@ -46,7 +46,7 @@ export default function ExpenseModal({ isOpen, onClose, onSave, initialData }) {
         setCategory(defaultExpenseCategories[0])
         setIsCustomCategory(false)
         setCustomCategory('')
-        setDate(new Date().toISOString().split('T')[0])
+        setDate(todayLocal())
         setDescription('')
         setPaymentMethod('UPI')
         setNotes('')

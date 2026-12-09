@@ -9,14 +9,14 @@ import {
   IndianRupee,
   Plus
 } from 'lucide-react'
-import { defaultIncomeCategories, newId } from '../utils/storage'
+import { defaultIncomeCategories, newId, todayLocal } from '../utils/storage'
 
 export default function IncomeModal({ isOpen, onClose, onSave, initialData }) {
   const [amount, setAmount] = useState('')
   const [category, setCategory] = useState(defaultIncomeCategories[0])
   const [customCategory, setCustomCategory] = useState('')
   const [isCustomCategory, setIsCustomCategory] = useState(false)
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0])
+  const [date, setDate] = useState(() => todayLocal())
   const [description, setDescription] = useState('')
   const [notes, setNotes] = useState('')
   const [error, setError] = useState('')
@@ -35,7 +35,7 @@ export default function IncomeModal({ isOpen, onClose, onSave, initialData }) {
           setIsCustomCategory(true)
           setCustomCategory(initialData.category || '')
         }
-        setDate(initialData.date || new Date().toISOString().split('T')[0])
+        setDate(initialData.date || todayLocal())
         setDescription(initialData.description || '')
         setNotes(initialData.notes || '')
       } else {
@@ -43,7 +43,7 @@ export default function IncomeModal({ isOpen, onClose, onSave, initialData }) {
         setCategory(defaultIncomeCategories[0])
         setIsCustomCategory(false)
         setCustomCategory('')
-        setDate(new Date().toISOString().split('T')[0])
+        setDate(todayLocal())
         setDescription('')
         setNotes('')
       }

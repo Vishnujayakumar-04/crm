@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { X, Landmark, AlertCircle, Calendar, Percent } from 'lucide-react'
-import { savingTypes, fmtINR, newId, calculateMaturity, getDaysRemaining } from '../utils/storage'
+import { savingTypes, fmtINR, newId, calculateMaturity, getDaysRemaining, todayLocal } from '../utils/storage'
 
 export default function SavingsModal({ isOpen, onClose, onSave, initialData }) {
   const [name, setName] = useState('')
@@ -24,7 +24,7 @@ export default function SavingsModal({ isOpen, onClose, onSave, initialData }) {
       setType('Fixed Deposit')
       setAmount('')
       setInterest('')
-      setStartDate(new Date().toISOString().split('T')[0])
+      setStartDate(todayLocal())
       setMaturity('')
     }
     setError('')
@@ -34,9 +34,8 @@ export default function SavingsModal({ isOpen, onClose, onSave, initialData }) {
 
   const numAmount = parseFloat(amount) || 0
   const numInterest = parseFloat(interest) || 0
-  const isDeposit = ['Fixed Deposit', 'Recurring Deposit', 'PPF'].includes(type)
-  const estMaturityVal = isDeposit && numAmount > 0 && numInterest > 0 && maturity
-    ? calculateMaturity(numAmount, numInterest, startDate || new Date(), maturity)
+  const estMaturityVal = numAmount > 0 && numInterest > 0 && maturity
+    ? calculateMaturity(numAmount, numInterest, startDate, maturity, type)
     : null
   const daysLeft = maturity ? getDaysRemaining(maturity) : null
 
@@ -57,7 +56,7 @@ export default function SavingsModal({ isOpen, onClose, onSave, initialData }) {
       type,
       amount: numAmount,
       interest: interest !== '' ? numInterest : null,
-      startDate: startDate || new Date().toISOString().split('T')[0],
+      startDate: startDate || todayLocal(),
       maturity: maturity || null
     })
     onClose()

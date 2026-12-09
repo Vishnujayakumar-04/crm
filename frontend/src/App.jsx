@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef, useCallback } from 'react'
 import {
   AreaChart,
   Area,
@@ -60,20 +60,34 @@ import {
   saveTheme,
   loadUserData,
   saveUserData,
+  clearLocalUserData,
+  isLocalDirty,
+  setLocalDirty,
   newId,
   createActivityRecord,
   getDaysRemaining,
-  computeCashFlowSummary
+  computeCashFlowSummary,
+  computePortfolioSummary,
+  todayLocal,
+  toLocalDateString
 } from './utils/storage'
 import {
   onAuthChange,
   logoutUser,
-  isFirebaseConfigured,
-  savePortfolioToFirestore,
-  loadPortfolioFromFirestore,
-  loadUserProfileFromFirestore,
-  saveUserProfileToFirestore
+  subscribeToPortfolio,
+  pushPortfolio,
+  updateAccountDisplayName,
+  PortfolioTooLargeError
 } from './utils/firebase'
+import {
+  applyLocalChange,
+  mergePortfolios,
+  emptyPortfolio,
+  portfolioFingerprint,
+  profileWithAccountDefaults
+} from './utils/portfolioSync'
+
+const PUSH_DEBOUNCE_MS = 1200
 
 const navItems = [
   { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
@@ -96,7 +110,15 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true)
   const [theme, setTheme] = useState(initialTheme)
   const [tab, setTab] = useState('dashboard')
-  const [data, setData] = useState(() => loadUserData(null))
+  const [data, setData] = useState(emptyPortfolio)
+
+  // Sync bookkeeping (refs so async callbacks always see the latest values)
+  const dataRef = useRef(data)
+  const uidRef = useRef(null)
+  const cloudReadyRef = useRef(false) // first cloud snapshot received for this uid
+  const pushTimerRef = useRef(null)
+  const pushingRef = useRef(false)
+  dataRef.current = data
 
   // Modals
   const [isHoldingModalOpen, setIsHoldingModalOpen] = useState(false)
@@ -122,155 +144,197 @@ export default function App() {
     setToasts((curr) => curr.filter((t) => t.id !== id))
   }
 
-  // Network online/offline event listeners
+  // ---------------------------------------------------------------------------
+  // Cloud sync engine
+  //  - local edits go through update(): records are stamped, deletes tombstoned
+  //  - edits are saved to localStorage immediately, then pushed (debounced) with
+  //    a merge-safe Firestore transaction, so no device can overwrite another
+  //  - a live listener merges changes made on other devices into this one
+  // ---------------------------------------------------------------------------
+  const dataOwnerRef = useRef(null) // uid that `data` currently belongs to
+  const pushAgainRef = useRef(false)
+
+  async function pushNow({ manual = false } = {}) {
+    const uid = uidRef.current
+    if (!uid) return false
+    if (!cloudReadyRef.current && !manual) return false
+    if (pushingRef.current) {
+      pushAgainRef.current = true
+      return false
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncState('offline')
+      return false
+    }
+    pushingRef.current = true
+    setSyncState('syncing')
+    const pushed = dataRef.current
+    try {
+      const merged = await pushPortfolio(uid, pushed)
+      if (uidRef.current !== uid) return false
+      const localNow = dataRef.current
+      const next = mergePortfolios(localNow, merged)
+      if (portfolioFingerprint(next) !== portfolioFingerprint(localNow)) {
+        dataRef.current = next
+        setData(next)
+      }
+      if (localNow === pushed) {
+        setLocalDirty(uid, false)
+      } else {
+        pushAgainRef.current = true // edits arrived while pushing
+      }
+      setSyncState('synced')
+      return true
+    } catch (err) {
+      console.warn('Cloud sync failed:', err)
+      if (err instanceof PortfolioTooLargeError) {
+        showToast('Cloud storage is almost full for this account. Export a backup and remove old expenses or the profile photo.', 'error')
+      }
+      setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
+      return false
+    } finally {
+      pushingRef.current = false
+      if (pushAgainRef.current) {
+        pushAgainRef.current = false
+        schedulePush()
+      }
+    }
+  }
+
+  function schedulePush() {
+    clearTimeout(pushTimerRef.current)
+    pushTimerRef.current = setTimeout(() => {
+      pushNow()
+    }, PUSH_DEBOUNCE_MS)
+  }
+
+  /** Apply a LOCAL edit. All data handlers go through this. */
+  function update(updater) {
+    const uid = uidRef.current
+    if (!uid) return
+    setData((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      return applyLocalChange(prev, next)
+    })
+    setLocalDirty(uid, true)
+    schedulePush()
+  }
+
+  // Auth state only — data loading is keyed on the uid below
+  useEffect(() => {
+    const unsubscribe = onAuthChange((user) => {
+      setCurrentUser(user)
+      setAuthLoading(false)
+    })
+    return () => unsubscribe()
+  }, [])
+
+  // Load this user's local cache, then subscribe to live cloud changes
+  const currentUid = currentUser?.uid || null
+  useEffect(() => {
+    clearTimeout(pushTimerRef.current)
+    uidRef.current = currentUid
+    cloudReadyRef.current = false
+
+    if (!currentUid) {
+      dataOwnerRef.current = null
+      const empty = emptyPortfolio()
+      dataRef.current = empty
+      setData(empty)
+      return undefined
+    }
+
+    const local = loadUserData(currentUid)
+    dataOwnerRef.current = currentUid
+    dataRef.current = local
+    setData(local)
+    setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing')
+
+    const unsubscribe = subscribeToPortfolio(
+      currentUid,
+      ({ portfolio: cloud, account }) => {
+        if (uidRef.current !== currentUid) return
+        const localNow = dataRef.current
+        const merged = cloud ? mergePortfolios(localNow, cloud) : localNow
+        const withProfile = { ...merged, profile: profileWithAccountDefaults(merged.profile, account) }
+        dataRef.current = withProfile
+        setData(withProfile)
+        cloudReadyRef.current = true
+
+        const hasContent = ['holdings', 'savings', 'expenses', 'income'].some((k) => withProfile[k].length > 0)
+        const differsFromCloud = cloud ? portfolioFingerprint(merged) !== portfolioFingerprint(cloud) : hasContent
+        if (differsFromCloud || isLocalDirty(currentUid)) {
+          schedulePush()
+        } else if (!pushingRef.current) {
+          setSyncState('synced')
+        }
+      },
+      () => setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
+    )
+
+    return () => {
+      unsubscribe()
+      clearTimeout(pushTimerRef.current)
+    }
+  }, [currentUid])
+
+  // Persist every change to this device immediately (offline-safe)
+  useEffect(() => {
+    const uid = uidRef.current
+    if (uid && dataOwnerRef.current === uid) {
+      saveUserData(uid, data)
+    }
+  }, [data])
+
+  // Network status + retry of unsynced changes
   useEffect(() => {
     function handleOnline() {
-      setSyncState('syncing')
-      if (currentUser) {
-        savePortfolioToFirestore(currentUser.uid, data)
-          .then(() => {
-            setSyncState('synced')
-            showToast('Connection restored. Cloud synchronized.', 'success')
-          })
-          .catch(() => setSyncState('error'))
+      if (uidRef.current && isLocalDirty(uidRef.current)) {
+        showToast('Back online. Syncing your changes...', 'info')
+        schedulePush()
       } else {
         setSyncState('synced')
       }
     }
-
     function handleOffline() {
       setSyncState('offline')
-      showToast('Working offline. Local changes saved to browser cache.', 'info')
+      showToast('You are offline. Changes are saved on this device and will sync automatically.', 'info')
     }
-
+    const retry = setInterval(() => {
+      const uid = uidRef.current
+      if (uid && isLocalDirty(uid) && !pushingRef.current && navigator.onLine) pushNow()
+    }, 30000)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     return () => {
+      clearInterval(retry)
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
     }
-  }, [currentUser, data])
+  }, [])
 
   async function triggerManualSync() {
     if (!currentUser) return
     if (!navigator.onLine) {
       setSyncState('offline')
-      showToast('You are currently offline. Changes are saved locally.', 'error')
+      showToast('You are offline. Changes are saved on this device and will sync later.', 'error')
       return
     }
-    setSyncState('syncing')
-    try {
-      await savePortfolioToFirestore(currentUser.uid, data)
-      setSyncState('synced')
-      showToast('Cloud Firestore synchronized successfully.', 'success')
-    } catch {
-      setSyncState('error')
-      showToast('Cloud synchronization notice: Retrying shortly.', 'error')
-    }
+    const ok = await pushNow({ manual: true })
+    showToast(
+      ok ? 'Everything is synced with the cloud.' : 'Sync failed. Your changes are safe on this device and will retry automatically.',
+      ok ? 'success' : 'error'
+    )
   }
 
-  // Theme effect
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark')
-    saveTheme(theme)
-  }, [theme])
-
-  // Listen to Firebase authentication state & Firestore sync
-  useEffect(() => {
-    const unsubscribe = onAuthChange(async (user) => {
-      setCurrentUser(user)
-      if (user) {
-        // 1. Immediately render local cached portfolio
-        const localPortfolio = loadUserData(user.uid)
-        if (user.displayName && (!localPortfolio.profile?.name || localPortfolio.profile.name === 'Investor')) {
-          localPortfolio.profile = { ...(localPortfolio.profile || {}), name: user.displayName }
-        }
-        setData(localPortfolio)
-
-        // 2. Fetch extended profile (avatar, phone, gender, dob) from Firestore
-        try {
-          const cloudProfile = await loadUserProfileFromFirestore(user.uid)
-          if (cloudProfile) {
-            localPortfolio.profile = {
-              ...(localPortfolio.profile || {}),
-              name: cloudProfile.displayName || user.displayName || localPortfolio.profile?.name || 'Vishnu J',
-              phone: cloudProfile.phone || localPortfolio.profile?.phone || '',
-              gender: cloudProfile.gender || localPortfolio.profile?.gender || 'Male',
-              dob: cloudProfile.dob || localPortfolio.profile?.dob || '',
-              avatar: cloudProfile.avatar || localPortfolio.profile?.avatar || ''
-            }
-            setData({ ...localPortfolio })
-          }
-        } catch {}
-
-        // 3. Asynchronously sync with Firestore cloud storage
-        try {
-          setSyncState('syncing')
-          const cloudData = await loadPortfolioFromFirestore(user.uid)
-          const hasCloudContent = cloudData && (
-            (cloudData.holdings || []).length > 0 ||
-            (cloudData.savings || []).length > 0 ||
-            (cloudData.expenses || []).length > 0 ||
-            (cloudData.income || []).length > 0
-          )
-          const hasLocalContent = (
-            (localPortfolio.holdings || []).length > 0 ||
-            (localPortfolio.savings || []).length > 0 ||
-            (localPortfolio.expenses || []).length > 0 ||
-            (localPortfolio.income || []).length > 0
-          )
-
-          if (hasCloudContent && !hasLocalContent) {
-            setData(cloudData)
-            saveUserData(user.uid, cloudData)
-          } else if (hasLocalContent) {
-            savePortfolioToFirestore(user.uid, localPortfolio)
-          }
-          setSyncState('synced')
-        } catch {
-          // Fallback to local cache if network is offline
-          setSyncState(navigator.onLine ? 'error' : 'offline')
-        }
-      } else {
-        setData(loadUserData(null))
-        setSyncState('synced')
-      }
-      setAuthLoading(false)
-    })
-
-    return () => unsubscribe()
-  }, [])
-
-  // Auto-save whenever data changes (local storage + Firestore cloud sync)
-  useEffect(() => {
-    if (!authLoading && currentUser) {
-      saveUserData(currentUser.uid, data)
-      if (navigator.onLine) {
-        setSyncState('syncing')
-        savePortfolioToFirestore(currentUser.uid, data)
-          .then(() => setSyncState('synced'))
-          .catch(() => setSyncState('error'))
-      } else {
-        setSyncState('offline')
-      }
-    }
-  }, [data, currentUser, authLoading])
 
   // Calculate high-level financial summary
-  const summary = useMemo(() => {
-    const invested = data.holdings.reduce((sum, h) => sum + (h.qty || 0) * (h.buy || 0), 0)
-    const current = data.holdings.reduce((sum, h) => sum + (h.qty || 0) * (h.current || 0), 0)
-    const savings = data.savings.reduce((sum, s) => sum + (s.amount || 0), 0)
-    const gain = current - invested
-    const gainPercent = invested > 0 ? (gain / invested) * 100 : 0
-    const netWorth = current + savings
-    return { netWorth, invested, current, savings, gain, gainPercent }
-  }, [data.holdings, data.savings])
+  const summary = useMemo(() => computePortfolioSummary(data.holdings, data.savings), [data.holdings, data.savings])
 
   // Handlers for data manipulation
   function handleAddHolding(holding) {
     const activity = createActivityRecord('BUY', `Bought ${holding.name}`, `${holding.qty} units @ ${fmtINR(holding.buy)}`, holding.qty * holding.buy, 'Added', true)
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       holdings: [holding, ...curr.holdings],
       activities: [activity, ...(curr.activities || [])].slice(0, 20)
@@ -279,7 +343,7 @@ export default function App() {
   }
 
   function handleUpdateHoldingPrice(id, newPrice) {
-    setData((curr) => {
+    update((curr) => {
       const item = curr.holdings.find((h) => h.id === id)
       const activity = item
         ? createActivityRecord('UPDATE', `Updated ${item.name}`, `New price ${fmtINR(newPrice)}`, (item.qty || 0) * newPrice, 'Updated', true)
@@ -295,7 +359,7 @@ export default function App() {
   }
 
   function handleUpdateHolding(updated) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       holdings: curr.holdings.map((h) => h.id === updated.id ? updated : h),
       activities: [
@@ -308,7 +372,7 @@ export default function App() {
 
   function handleDeleteHolding(id) {
     const holdingName = data.holdings.find((h) => h.id === id)?.name || 'Position'
-    setData((curr) => {
+    update((curr) => {
       const item = curr.holdings.find((h) => h.id === id)
       const activity = item
         ? createActivityRecord('SELL', `Removed ${item.name}`, `${item.qty} units`, (item.qty || 0) * (item.current || 0), 'Deleted', false)
@@ -325,7 +389,7 @@ export default function App() {
 
   function handleAddSavings(saving) {
     const activity = createActivityRecord('SAVINGS', `Added ${saving.name}`, `${saving.type}${saving.interest ? ` (${saving.interest}% p.a.)` : ''}`, saving.amount, 'Added', true)
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       savings: [saving, ...curr.savings],
       activities: [activity, ...(curr.activities || [])].slice(0, 20)
@@ -334,7 +398,7 @@ export default function App() {
   }
 
   function handleUpdateSaving(updated) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       savings: curr.savings.map((s) => s.id === updated.id ? updated : s),
       activities: [
@@ -347,7 +411,7 @@ export default function App() {
 
   function handleDeleteSavings(id) {
     const savingName = data.savings.find((s) => s.id === id)?.name || 'Account'
-    setData((curr) => {
+    update((curr) => {
       const item = curr.savings.find((s) => s.id === id)
       const activity = item
         ? createActivityRecord('SAVINGS', `Closed ${item.name}`, `${item.type}`, item.amount, 'Closed', false)
@@ -372,7 +436,7 @@ export default function App() {
       'Logged',
       false
     )
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       expenses: [expense, ...(curr.expenses || [])],
       activities: [activity, ...(curr.activities || [])].slice(0, 20)
@@ -381,7 +445,7 @@ export default function App() {
   }
 
   function handleUpdateExpense(updated) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       expenses: (curr.expenses || []).map((e) => (e.id === updated.id ? updated : e))
     }))
@@ -389,7 +453,7 @@ export default function App() {
   }
 
   function handleDeleteExpense(id) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       expenses: (curr.expenses || []).filter((e) => e.id !== id)
     }))
@@ -406,7 +470,7 @@ export default function App() {
       'Received',
       true
     )
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       income: [inc, ...(curr.income || [])],
       activities: [activity, ...(curr.activities || [])].slice(0, 20)
@@ -415,7 +479,7 @@ export default function App() {
   }
 
   function handleUpdateIncome(updated) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       income: (curr.income || []).map((i) => (i.id === updated.id ? updated : i))
     }))
@@ -423,7 +487,7 @@ export default function App() {
   }
 
   function handleDeleteIncome(id) {
-    setData((curr) => ({
+    update((curr) => ({
       ...curr,
       income: (curr.income || []).filter((i) => i.id !== id)
     }))
@@ -432,21 +496,26 @@ export default function App() {
 
   function handleTakeSnapshot() {
     const now = new Date()
-    const dateLabel = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    const today = todayLocal()
+    const dateLabel = now.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })
     const newSnapshot = {
       id: newId(),
-      timestamp: Date.now(),
+      timestamp: now.getTime(),
+      day: today, // full YYYY-MM-DD so "Nov 18" this year never replaces last year's
       date: dateLabel,
       netWorth: summary.netWorth,
       invested: summary.invested,
       current: summary.current,
       savings: summary.savings
     }
-    setData((curr) => {
-      const filteredHistory = (curr.history || []).filter((h) => h.date !== dateLabel)
+    update((curr) => {
+      // one snapshot per calendar day: replace today's, keep every other day
+      const filteredHistory = (curr.history || []).filter(
+        (h) => (h.day || (h.timestamp ? toLocalDateString(new Date(h.timestamp)) : '')) !== today
+      )
       return {
         ...curr,
-        history: [...filteredHistory, newSnapshot].slice(-30),
+        history: [...filteredHistory, newSnapshot].slice(-60),
         activities: [
           createActivityRecord('SNAPSHOT', 'Portfolio Snapshot', `Captured Net Worth: ${fmtINR(summary.netWorth)}`, summary.netWorth, 'Saved', true),
           ...(curr.activities || [])
@@ -457,20 +526,38 @@ export default function App() {
   }
 
   function handleUpdateProfile(newProfile) {
-    setData((curr) => {
-      const updatedProfile = { ...(curr.profile || {}), ...newProfile }
-      if (currentUser?.uid) {
-        saveUserProfileToFirestore(currentUser.uid, updatedProfile)
-      }
-      return {
-        ...curr,
-        profile: updatedProfile
-      }
-    })
+    update((curr) => ({
+      ...curr,
+      profile: { ...(curr.profile || {}), ...newProfile }
+    }))
+    if (newProfile.name && newProfile.name !== currentUser?.displayName) {
+      updateAccountDisplayName(newProfile.name)
+    }
     showToast('Profile information updated')
   }
 
+  /** Replaces all data (backup import). Goes through update() so it syncs correctly. */
+  function handleReplaceAllData(imported) {
+    update((curr) => ({ ...imported, deleted: curr.deleted || {} }))
+  }
+
+  /** Deletes every record for this account on all devices (profile is kept). */
+  function handleResetAll() {
+    update((curr) => ({ ...emptyPortfolio(), profile: curr.profile, deleted: curr.deleted || {} }))
+    showToast('All portfolio records deleted', 'info')
+  }
+
   async function handleLogout() {
+    const uid = currentUser?.uid
+    if (uid && isLocalDirty(uid)) {
+      const ok = await pushNow({ manual: true })
+      if (!ok && !window.confirm('Some changes have not reached the cloud yet (you may be offline). Signing out will remove them from this device. Sign out anyway?')) {
+        return
+      }
+    }
+    clearTimeout(pushTimerRef.current)
+    uidRef.current = null
+    if (uid) clearLocalUserData(uid)
     await logoutUser()
     setCurrentUser(null)
     setTab('dashboard')
@@ -509,7 +596,7 @@ export default function App() {
     )
   }
 
-  const userName = currentUser.displayName || data.profile?.name || currentUser.email?.split('@')[0] || 'Investor'
+  const userName = data.profile?.name || currentUser.displayName || currentUser.email?.split('@')[0] || 'Investor'
   const userInitials = (userName || 'U').slice(0, 2).toUpperCase()
 
   // Dynamic greeting based on current local hour
@@ -811,7 +898,8 @@ export default function App() {
           {(tab === 'profile' || tab === 'settings') && (
             <ProfileTab
               data={data}
-              onUpdateData={setData}
+              onReplaceAllData={handleReplaceAllData}
+              onResetAll={handleResetAll}
               onUpdateProfile={handleUpdateProfile}
               onLogout={handleLogout}
               currentUser={currentUser}

@@ -24,9 +24,7 @@ export default function DashboardScreen({
   user,
   onRefresh,
   refreshing,
-  onNavigateTab,
-  onOpenAddHolding,
-  onOpenAddSavings
+  onNavigateTab
 }) {
   const holdings = portfolio?.holdings || []
   const savings = portfolio?.savings || []
@@ -35,10 +33,10 @@ export default function DashboardScreen({
   const activities = portfolio?.activities || []
 
   const summary = computePortfolioSummary(holdings, savings)
-  const cashFlow = computeCashFlowSummary(expenses, income, 'month')
+  const cashFlow = computeCashFlowSummary(income, expenses, 'This Month')
   const isPnlPositive = summary.totalPnl >= 0
 
-  const userName = user?.displayName || portfolio?.profile?.name || 'Investor'
+  const userName = portfolio?.profile?.name || user?.displayName || user?.email?.split('@')[0] || 'Investor'
 
   return (
     <ScrollView
@@ -258,7 +256,7 @@ export default function DashboardScreen({
               <View style={styles.activityDot} />
               <View>
                 <Text style={styles.activityTitle}>{act.title || act.type}</Text>
-                <Text style={styles.activitySubtitle}>{act.details || act.time}</Text>
+                <Text style={styles.activitySubtitle}>{act.subtitle || act.details || ''}</Text>
               </View>
             </View>
             <View style={styles.activityRight}>

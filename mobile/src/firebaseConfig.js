@@ -12,11 +12,22 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   setDoc,
+  onSnapshot,
+  runTransaction,
   serverTimestamp
 } from 'firebase/firestore'
+import {
+  mergePortfolios,
+  normalizePortfolio,
+  portfolioFingerprint,
+  estimateSizeBytes,
+  FIRESTORE_SOFT_LIMIT_BYTES,
+  SCHEMA_VERSION
+} from './utils/portfolioSync'
 
 const firebaseConfig = {
   apiKey: "AIzaSyCklW75pWdpTOaxiVIz8OFRNR7EaaUuD14",
@@ -24,12 +35,12 @@ const firebaseConfig = {
   projectId: "vishnucrm-90dcc",
   storageBucket: "vishnucrm-90dcc.firebasestorage.app",
   messagingSenderId: "231097803577",
-  appId: "1:231097803577:web:3915b51f22046dc1aabee8",
-  measurementId: "G-3ZXEX83M0X"
+  appId: "1:231097803577:web:3915b51f22046dc1aabee8"
 }
 
 // Initialize Firebase App singleton
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig)
+const alreadyInitialized = getApps().length > 0
+const app = alreadyInitialized ? getApp() : initializeApp(firebaseConfig)
 
 // Initialize Auth with AsyncStorage persistence for React Native
 let auth
@@ -43,7 +54,8 @@ try {
   auth = getAuth(app)
 }
 
-const db = getFirestore(app)
+// ignoreUndefinedProperties: a stray `undefined` field must never block a sync
+const db = alreadyInitialized ? getFirestore(app) : initializeFirestore(app, { ignoreUndefinedProperties: true })
 
 export { auth, db }
 
@@ -90,51 +102,81 @@ export async function sendMobilePasswordReset(email) {
   return sendPasswordResetEmail(auth, email.trim())
 }
 
-// Cloud Firestore Sync (Unified across Web, Desktop, and Mobile)
-export async function saveMobilePortfolio(userId, portfolioData) {
-  if (!userId) return false
+export async function updateAccountDisplayName(name) {
+  if (!auth?.currentUser || !name) return
   try {
-    // 1. Primary document: users/{userId}.portfolio
-    const userDocRef = doc(db, 'users', userId)
-    await setDoc(userDocRef, {
-      portfolio: portfolioData,
-      updatedAt: serverTimestamp()
-    }, { merge: true })
-
-    // 2. Also keep subcollection synchronized for full backward compatibility
-    const subDocRef = doc(db, 'users', userId, 'portfolio', 'data')
-    await setDoc(subDocRef, {
-      ...portfolioData,
-      updatedAt: serverTimestamp()
-    }, { merge: true })
-
-    return true
+    await updateProfile(auth.currentUser, { displayName: name })
   } catch (err) {
-    console.warn('Firestore mobile save error:', err)
-    return false
+    console.warn('Could not update account display name:', err)
   }
 }
 
-export async function loadMobilePortfolio(userId) {
-  if (!userId) return null
+// ---------------------------------------------------------------------------
+// Portfolio cloud sync (users/{uid}.portfolio) — same format and rules as web
+// ---------------------------------------------------------------------------
+
+export class PortfolioTooLargeError extends Error {
+  constructor(bytes) {
+    super(`Portfolio is ${Math.round(bytes / 1024)} KB — close to Firestore's 1 MB document limit.`)
+    this.name = 'PortfolioTooLargeError'
+    this.bytes = bytes
+  }
+}
+
+function accountFields(docData = {}) {
+  return {
+    displayName: docData.displayName || '',
+    phone: docData.phone || '',
+    gender: docData.gender || '',
+    dob: docData.dob || '',
+    avatar: docData.avatar || ''
+  }
+}
+
+async function readLegacyPortfolio(userId) {
   try {
-    // 1. Check primary location: users/{userId}.portfolio
-    const userDocRef = doc(db, 'users', userId)
-    const snap = await getDoc(userDocRef)
-    if (snap.exists() && snap.data()?.portfolio) {
-      return snap.data().portfolio
-    }
-
-    // 2. Fallback check: users/{userId}/portfolio/data
-    const subDocRef = doc(db, 'users', userId, 'portfolio', 'data')
-    const subSnap = await getDoc(subDocRef)
-    if (subSnap.exists()) {
-      return subSnap.data()
-    }
-
-    return null
-  } catch (err) {
-    console.warn('Firestore mobile load error:', err)
+    const subSnap = await getDoc(doc(db, 'users', userId, 'portfolio', 'data'))
+    return subSnap.exists() ? subSnap.data() : null
+  } catch {
     return null
   }
+}
+
+/** Live subscription; onData({ portfolio, account }) on first load and every remote change. */
+export function subscribeToPortfolio(userId, onData, onError) {
+  if (!userId) return () => {}
+  let legacyChecked = false
+  return onSnapshot(
+    doc(db, 'users', userId),
+    async (snapshot) => {
+      const data = snapshot.exists() ? snapshot.data() : {}
+      let raw = data.portfolio || null
+      if (!raw && !legacyChecked) {
+        legacyChecked = true
+        raw = await readLegacyPortfolio(userId)
+      }
+      onData({ portfolio: raw ? normalizePortfolio(raw) : null, account: accountFields(data) })
+    },
+    (err) => {
+      console.warn('Firestore listener error:', err?.message)
+      onError?.(err)
+    }
+  )
+}
+
+/** Merge-safe push inside a transaction. Never overwrites newer cloud data. Returns merged portfolio. */
+export async function pushPortfolio(userId, localPortfolio) {
+  if (!userId || !localPortfolio) return localPortfolio
+  const ref = doc(db, 'users', userId)
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    const cloudRaw = snap.exists() ? snap.data().portfolio : null
+    const cloud = cloudRaw ? normalizePortfolio(cloudRaw) : null
+    const merged = cloud ? mergePortfolios(localPortfolio, cloud) : normalizePortfolio(localPortfolio)
+    if (cloud && portfolioFingerprint(cloud) === portfolioFingerprint(merged)) return merged
+    const size = estimateSizeBytes(merged)
+    if (size > FIRESTORE_SOFT_LIMIT_BYTES) throw new PortfolioTooLargeError(size)
+    tx.set(ref, { portfolio: merged, schemaVersion: SCHEMA_VERSION, updatedAt: serverTimestamp() }, { mergeFields: ['portfolio', 'schemaVersion', 'updatedAt'] })
+    return merged
+  })
 }

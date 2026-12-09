@@ -1,11 +1,25 @@
+import {
+  HOLDING_TYPES,
+  SAVING_TYPES,
+  DEFAULT_PROFILE,
+  emptyPortfolio,
+  normalizePortfolio,
+  newId as sharedNewId,
+  todayLocal,
+  parseLocalDate,
+  toLocalDateString,
+  addMonths,
+  estimateMaturity
+} from './portfolioSync'
+
 const KEYS = {
-  password: 'portfolio-crm-password',
-  data: 'portfolio-crm-data',
-  theme: 'portfolio-crm-theme'
+  theme: 'portfolio-crm-theme',
+  // Legacy keys from older builds; removed on logout, never copied into an account.
+  legacy: ['portfolio-crm-data', 'portfolio-crm-password']
 }
 
-export const holdingTypes = ['Stock', 'Mutual Fund', 'ETF', 'Gold', 'Crypto', 'Other']
-export const savingTypes = ['Savings Account', 'Fixed Deposit', 'Recurring Deposit', 'PPF', 'Other']
+export const holdingTypes = HOLDING_TYPES
+export const savingTypes = SAVING_TYPES
 
 export const defaultExpenseCategories = [
   'Food',
@@ -54,110 +68,88 @@ export const categoryColors = {
   Other: '#64748b'
 }
 
-export const initialProfile = {
-  name: 'Vishnu J',
-  phone: '',
-  gender: '',
-  dob: '',
-  avatar: '',
-  currency: 'INR',
-  tagline: 'Private Wealth Tracker'
-}
-
-const emptyData = {
-  holdings: [],
-  savings: [],
-  expenses: [],
-  income: [],
-  activities: [],
-  history: [],
-  profile: initialProfile
-}
+export const initialProfile = DEFAULT_PROFILE
+export { todayLocal, parseLocalDate, toLocalDateString }
 
 export function getDataKey(userId) {
-  return userId ? `portfolio-crm-data-${userId}` : KEYS.data
-}
-
-export function getPasswordHash() {
-  return localStorage.getItem(KEYS.password)
-}
-
-export function savePasswordHash(hash) {
-  localStorage.setItem(KEYS.password, hash)
-}
-
-export function clearAllData(userId) {
-  if (userId) {
-    localStorage.removeItem(getDataKey(userId))
-  }
-  localStorage.removeItem(KEYS.data)
-  localStorage.removeItem(KEYS.password)
-  sessionStorage.clear()
+  return `portfolio-crm-data-${userId}`
 }
 
 /**
- * Loads portfolio data isolated for a specific user ID
- * Safely migrates existing un-scoped data on first login so no records are lost
+ * Removes this device's cached copy of a user's portfolio (cloud copy is untouched).
+ * Called on logout so finance data does not linger on shared machines.
+ */
+export function clearLocalUserData(userId) {
+  try {
+    if (userId) {
+      localStorage.removeItem(getDataKey(userId))
+      localStorage.removeItem(`${getDataKey(userId)}-dirty`)
+    }
+    KEYS.legacy.forEach((k) => localStorage.removeItem(k))
+    sessionStorage.clear()
+  } catch {
+    // storage unavailable — nothing to clear
+  }
+}
+
+// Kept for the "Delete local data" action in Profile.
+export const clearAllData = clearLocalUserData
+
+/**
+ * Loads the cached portfolio for a user. Never reads another account's data.
  */
 export function loadUserData(userId) {
-  const key = getDataKey(userId)
+  if (!userId) return emptyPortfolio()
   try {
-    let raw = localStorage.getItem(key)
-    // If user key is empty and we have a userId, check legacy global key to migrate data
-    if (!raw && userId) {
-      const legacyRaw = localStorage.getItem(KEYS.data)
-      if (legacyRaw) {
-        raw = legacyRaw
-        try {
-          localStorage.setItem(key, legacyRaw)
-        } catch {
-          // ignore quota issues
-        }
-      }
-    }
-    if (!raw) return emptyData
-    const parsed = JSON.parse(raw)
-    return {
-      holdings: Array.isArray(parsed.holdings) ? parsed.holdings : [],
-      savings: Array.isArray(parsed.savings) ? parsed.savings : [],
-      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-      income: Array.isArray(parsed.income) ? parsed.income : [],
-      activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-      history: Array.isArray(parsed.history) ? parsed.history : [],
-      profile: parsed.profile && typeof parsed.profile === 'object' ? { ...initialProfile, ...parsed.profile } : initialProfile
-    }
+    const raw = localStorage.getItem(getDataKey(userId))
+    return raw ? normalizePortfolio(JSON.parse(raw)) : emptyPortfolio()
   } catch {
-    return emptyData
+    return emptyPortfolio()
   }
 }
 
-/**
- * Saves portfolio data isolated for a specific user ID
- */
 export function saveUserData(userId, data) {
-  const key = getDataKey(userId)
+  if (!userId) return
   try {
-    localStorage.setItem(key, JSON.stringify(data))
+    localStorage.setItem(getDataKey(userId), JSON.stringify(data))
   } catch (err) {
     console.error('Failed to save data to localStorage', err)
   }
 }
 
-// Backward-compatible wrappers
-export function loadData() {
-  return loadUserData(null)
+/** Persisted "has local changes not yet pushed to the cloud" flag (survives reloads). */
+export function isLocalDirty(userId) {
+  try {
+    return Boolean(userId) && localStorage.getItem(`${getDataKey(userId)}-dirty`) === '1'
+  } catch {
+    return false
+  }
 }
 
-export function saveData(data) {
-  saveUserData(null, data)
+export function setLocalDirty(userId, dirty) {
+  if (!userId) return
+  try {
+    if (dirty) localStorage.setItem(`${getDataKey(userId)}-dirty`, '1')
+    else localStorage.removeItem(`${getDataKey(userId)}-dirty`)
+  } catch {
+    // ignore
+  }
 }
 
 export function getTheme() {
-  return localStorage.getItem(KEYS.theme)
+  try {
+    return localStorage.getItem(KEYS.theme)
+  } catch {
+    return null
+  }
 }
 
 export function saveTheme(theme) {
-  localStorage.setItem(KEYS.theme, theme)
+  try {
+    localStorage.setItem(KEYS.theme, theme)
+  } catch {
+    // ignore
+  }
 }
 
 export function fmtINR(value, options = {}) {
@@ -174,37 +166,26 @@ export function fmtINR(value, options = {}) {
   })}`
 }
 
-export const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+export const newId = sharedNewId
 
 /**
- * Calculates maturity value for fixed deposits based on compound interest (quarterly compounding)
+ * Estimated maturity value for a deposit. Type-aware: FD compounds quarterly,
+ * PPF annually; returns null for types where a lump-sum estimate is not valid (RD, savings).
  */
-export function calculateMaturity(principal, rate, startDate, maturityDate) {
-  const p = Number(principal || 0)
-  const r = Number(rate || 0)
-  if (!p || !r || !startDate || !maturityDate) return p
-
-  const start = new Date(startDate).getTime()
-  const end = new Date(maturityDate).getTime()
-  if (isNaN(start) || isNaN(end) || end <= start) return p
-
-  const years = (end - start) / (1000 * 60 * 60 * 24 * 365.25)
-  // Standard Indian quarterly compounding: A = P * (1 + r / 400)^(4 * t)
-  const maturity = p * Math.pow(1 + r / 400, 4 * years)
-  return Math.round(maturity)
+export function calculateMaturity(principal, rate, startDate, maturityDate, type = 'Fixed Deposit') {
+  return estimateMaturity(type, principal, rate, startDate || todayLocal(), maturityDate)
 }
 
 /**
- * Returns number of days remaining until maturity
+ * Returns number of days remaining until maturity (local calendar days)
  */
 export function getDaysRemaining(maturityDate) {
-  if (!maturityDate) return null
-  const target = new Date(maturityDate)
-  if (isNaN(target.getTime())) return null
+  const target = parseLocalDate(maturityDate)
+  if (!target) return null
   const now = new Date()
   const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime()
   const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  return Math.ceil((targetDay - nowDay) / (1000 * 60 * 60 * 24))
+  return Math.round((targetDay - nowDay) / (1000 * 60 * 60 * 24))
 }
 
 /**
@@ -212,13 +193,14 @@ export function getDaysRemaining(maturityDate) {
  */
 export function createActivityRecord(type, title, subtitle, amount = 0, status = 'Added', positive = true) {
   const now = new Date()
-  const timeStr = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-  const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const timeStr = now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
+  const dateStr = now.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })
   return {
     id: newId(),
+    timestamp: now.getTime(),
     type,
     title,
-    subtitle: `${dateStr}, ${timeStr}`,
+    subtitle: subtitle ? `${subtitle} · ${dateStr}, ${timeStr}` : `${dateStr}, ${timeStr}`,
     amount: Number(amount || 0),
     status,
     positive
@@ -229,12 +211,13 @@ export function createActivityRecord(type, title, subtitle, amount = 0, status =
  * Export portfolio data as a JSON file
  */
 export function exportDataAsJSON(data) {
-  const jsonStr = JSON.stringify(data, null, 2)
+  const { deleted, ...exportable } = data
+  const jsonStr = JSON.stringify({ app: 'Portfolio CRM', exportedAt: new Date().toISOString(), ...exportable }, null, 2)
   const blob = new Blob([jsonStr], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `portfolio-crm-backup-${new Date().toISOString().split('T')[0]}.json`
+  link.download = `portfolio-crm-backup-${todayLocal()}.json`
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
@@ -242,22 +225,27 @@ export function exportDataAsJSON(data) {
 }
 
 /**
- * Parses and validates an imported JSON backup
+ * Parses and validates an imported JSON backup. Every record is normalised
+ * (numbers coerced, types canonicalised, invalid dates blanked), so a bad file
+ * cannot corrupt totals (e.g. string amounts concatenating instead of adding).
  */
 export function parseImportedJSON(jsonString) {
-  const parsed = JSON.parse(jsonString)
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Invalid JSON data format')
+  let parsed
+  try {
+    parsed = JSON.parse(jsonString)
+  } catch {
+    throw new Error('This file is not valid JSON.')
   }
-  return {
-    holdings: Array.isArray(parsed.holdings) ? parsed.holdings : [],
-    savings: Array.isArray(parsed.savings) ? parsed.savings : [],
-    expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-    income: Array.isArray(parsed.income) ? parsed.income : [],
-    activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-    history: Array.isArray(parsed.history) ? parsed.history : [],
-    profile: parsed.profile && typeof parsed.profile === 'object' ? { ...initialProfile, ...parsed.profile } : initialProfile
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid backup format.')
   }
+  const known = ['holdings', 'savings', 'expenses', 'income', 'history']
+  if (!known.some((k) => Array.isArray(parsed[k]))) {
+    throw new Error('This file does not look like a Portfolio CRM backup.')
+  }
+  const { deleted, ...rest } = parsed
+  const data = normalizePortfolio(rest)
+  return { ...data, deleted: {} }
 }
 
 /**
@@ -265,7 +253,8 @@ export function parseImportedJSON(jsonString) {
  */
 export function getDateRangeForPeriod(period = 'This Month', customRange = {}) {
   const now = new Date()
-  let start = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  let start = today
   let end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
 
   switch (period) {
@@ -280,24 +269,29 @@ export function getDateRangeForPeriod(period = 'This Month', customRange = {}) {
       break
     case '3-months':
     case '3 Months':
-      start = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate())
+      start = addMonths(today, -3)
       break
     case '6-months':
     case '6 Months':
-      start = new Date(now.getFullYear(), now.getMonth() - 6, now.getDate())
+      start = addMonths(today, -6)
       break
     case 'this-year':
     case 'This Year':
       start = new Date(now.getFullYear(), 0, 1)
       break
     case 'custom':
-    case 'Custom Range':
-      if (customRange.start) start = new Date(customRange.start)
-      if (customRange.end) end = new Date(customRange.end + 'T23:59:59')
+    case 'Custom Range': {
+      const s = parseLocalDate(customRange.start)
+      const e = parseLocalDate(customRange.end)
+      if (s) start = s
+      if (e) end = new Date(e.getFullYear(), e.getMonth(), e.getDate(), 23, 59, 59, 999)
       break
+    }
     case 'all':
+    case 'All':
     default:
       start = new Date(2000, 0, 1)
+      end = new Date(2100, 0, 1)
       break
   }
   return { start, end }
@@ -309,8 +303,8 @@ export function getDateRangeForPeriod(period = 'This Month', customRange = {}) {
 export function filterByPeriod(items = [], period = 'This Month', customRange = {}) {
   const { start, end } = getDateRangeForPeriod(period, customRange)
   return items.filter((item) => {
-    if (!item.date) return false
-    const itemDate = new Date(item.date)
+    const itemDate = parseLocalDate(item.date)
+    if (!itemDate) return false
     return itemDate >= start && itemDate <= end
   })
 }
@@ -322,8 +316,8 @@ export function computeCashFlowSummary(income = [], expenses = [], period = 'Thi
   const filteredIncome = filterByPeriod(income, period, customRange)
   const filteredExpenses = filterByPeriod(expenses, period, customRange)
 
-  const totalIncome = filteredIncome.reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
-  const totalExpenses = filteredExpenses.reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
+  const totalIncome = Math.round(filteredIncome.reduce((acc, item) => acc + (Number(item.amount) || 0), 0) * 100) / 100
+  const totalExpenses = Math.round(filteredExpenses.reduce((acc, item) => acc + (Number(item.amount) || 0), 0) * 100) / 100
   const remainingBalance = totalIncome - totalExpenses
   const savingsRate = totalIncome > 0 ? Math.max(0, (remainingBalance / totalIncome) * 100) : 0
 
@@ -334,5 +328,33 @@ export function computeCashFlowSummary(income = [], expenses = [], period = 'Thi
     savingsRate,
     filteredIncome,
     filteredExpenses
+  }
+}
+
+/**
+ * Single source of truth for portfolio totals (was duplicated in 5 places).
+ */
+export function computePortfolioSummary(holdings = [], savings = []) {
+  let invested = 0
+  let current = 0
+  for (const h of holdings) {
+    const qty = Number(h.qty) || 0
+    const buy = Number(h.buy) || 0
+    const cur = Number(h.current) || buy
+    invested += qty * buy
+    current += qty * cur
+  }
+  const savingsTotal = savings.reduce((sum, s) => sum + (Number(s.amount) || 0), 0)
+  invested = Math.round(invested * 100) / 100
+  current = Math.round(current * 100) / 100
+  const gain = current - invested
+  const gainPercent = invested > 0 ? (gain / invested) * 100 : 0
+  return {
+    netWorth: current + savingsTotal,
+    invested,
+    current,
+    savings: Math.round(savingsTotal * 100) / 100,
+    gain,
+    gainPercent
   }
 }

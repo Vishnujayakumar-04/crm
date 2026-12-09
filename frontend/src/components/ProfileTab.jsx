@@ -23,23 +23,23 @@ import {
 } from 'lucide-react'
 import {
   exportDataAsJSON,
-  parseImportedJSON,
-  clearAllData
+  parseImportedJSON
 } from '../utils/storage'
 import { sendPasswordReset, formatAuthError } from '../utils/firebase'
 
 export default function ProfileTab({
   data,
-  onUpdateData,
+  onReplaceAllData,
+  onResetAll,
   onUpdateProfile,
   onLogout,
   currentUser,
   theme,
   onToggleTheme
 }) {
-  const [name, setName] = useState(data.profile?.name || currentUser?.displayName || 'Vishnu J')
+  const [name, setName] = useState(data.profile?.name || currentUser?.displayName || '')
   const [phone, setPhone] = useState(data.profile?.phone || '')
-  const [gender, setGender] = useState(data.profile?.gender || 'Male')
+  const [gender, setGender] = useState(data.profile?.gender || '')
   const [dob, setDob] = useState(data.profile?.dob || '')
   const [avatar, setAvatar] = useState(data.profile?.avatar || '')
   const [profileSaved, setProfileSaved] = useState(false)
@@ -102,7 +102,7 @@ export default function ProfileTab({
   function handleSaveProfile(e) {
     e.preventDefault()
     onUpdateProfile({
-      name: name.trim() || 'Vishnu J',
+      name: name.trim() || currentUser?.displayName || currentUser?.email?.split('@')[0] || '',
       phone: phone.trim(),
       gender,
       dob,
@@ -159,21 +159,23 @@ export default function ProfileTab({
         const content = event.target?.result
         if (typeof content === 'string') {
           const validatedData = parseImportedJSON(content)
-          onUpdateData(validatedData)
-          setImportSuccess(`Successfully imported ${validatedData.holdings.length} holdings and ${validatedData.savings.length} savings entries!`)
+          const summaryText = `${validatedData.holdings.length} holdings, ${validatedData.savings.length} savings, ${validatedData.expenses.length} expenses and ${validatedData.income.length} income entries`
+          if (!window.confirm(`Replace ALL current data with this backup (${summaryText})?\n\nThis syncs to all your devices. Export a backup first if unsure.`)) return
+          onReplaceAllData(validatedData)
+          setImportSuccess(`Imported ${summaryText}.`)
         }
       } catch (err) {
         setImportError(`Import failed: ${err.message || 'Invalid JSON backup file'}`)
       }
     }
     reader.readAsText(file)
+    e.target.value = '' // allow re-importing the same file
   }
 
   function handleResetAll() {
     setIsMenuOpen(false)
-    if (window.confirm('CAUTION: This will permanently delete all portfolio positions, savings records, and cached data for this account from this browser.\n\nAre you sure you want to reset everything?')) {
-      clearAllData(currentUser?.uid)
-      window.location.reload()
+    if (window.confirm('CAUTION: This permanently deletes all holdings, savings, expenses, income and history for this account on ALL your devices (cloud included).\n\nExport a backup first if unsure. Delete everything?')) {
+      onResetAll()
     }
   }
 

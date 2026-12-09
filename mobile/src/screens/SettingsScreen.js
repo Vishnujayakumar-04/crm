@@ -23,14 +23,14 @@ import {
   Check,
   X
 } from 'lucide-react-native'
-import { logoutMobile, sendMobilePasswordReset } from '../firebaseConfig'
+import { sendMobilePasswordReset } from '../firebaseConfig'
 
-export default function SettingsScreen({ user, portfolio, onUpdateProfile, onForceSync, onLogout }) {
+export default function SettingsScreen({ user, portfolio, onUpdateProfile, onForceSync, onLogout, syncState = 'synced' }) {
   const email = user?.email || 'N/A'
-  const displayName = user?.displayName || portfolio?.profile?.name || 'Investor'
+  const displayName = portfolio?.profile?.name || user?.displayName || user?.email?.split('@')[0] || 'Investor'
   const uid = user?.uid || 'Local'
   const phone = portfolio?.profile?.phone || ''
-  const gender = portfolio?.profile?.gender || 'Male'
+  const gender = portfolio?.profile?.gender || ''
   const dob = portfolio?.profile?.dob || ''
 
   // Edit Profile Modal State
@@ -97,13 +97,9 @@ export default function SettingsScreen({ user, portfolio, onUpdateProfile, onFor
         {
           text: 'Sign Out',
           style: 'destructive',
-          onPress: async () => {
-            try {
-              await logoutMobile()
-              if (onLogout) onLogout()
-            } catch (err) {
-              console.warn('Logout error', err)
-            }
+          onPress: () => {
+            // App.handleLogout pushes unsynced changes, clears the local cache, then signs out
+            if (onLogout) onLogout()
           }
         }
       ]
@@ -193,17 +189,24 @@ export default function SettingsScreen({ user, portfolio, onUpdateProfile, onFor
       </View>
       <View style={styles.card}>
         <View style={styles.syncRow}>
-          <View style={styles.syncDot} />
-          <Text style={styles.syncStatus}>Connected to vishnucrm-90dcc</Text>
+          <View style={[styles.syncDot, syncState === 'error' && { backgroundColor: '#ef4444' }, syncState === 'syncing' && { backgroundColor: '#f59e0b' }]} />
+          <Text style={styles.syncStatus}>
+            {syncState === 'syncing' ? 'Syncing…' : syncState === 'error' ? 'Not synced — will retry' : 'All changes synced'}
+          </Text>
         </View>
         <Text style={styles.syncDetail}>Account UID: {uid.slice(0, 16)}...</Text>
         <Text style={styles.syncDetail}>Sync Path: users/{'{uid}'}</Text>
 
         <TouchableOpacity
           style={styles.syncButton}
-          onPress={() => {
-            if (onForceSync) onForceSync()
-            Alert.alert('Sync Dispatched', 'Portfolio data synchronized with Firebase Cloud Firestore.')
+          onPress={async () => {
+            if (!onForceSync) return
+            const ok = await onForceSync()
+            if (ok) {
+              Alert.alert('Synced', 'Your data is up to date on all devices.')
+            } else {
+              Alert.alert('Sync failed', 'Your changes are safe on this phone and will sync automatically when you are back online.')
+            }
           }}
           activeOpacity={0.7}
         >

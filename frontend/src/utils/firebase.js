@@ -9,25 +9,39 @@ import {
   confirmPasswordReset,
   onAuthStateChanged,
   updateProfile,
-  sendEmailVerification
+  sendEmailVerification,
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence
 } from 'firebase/auth'
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   setDoc,
+  onSnapshot,
+  runTransaction,
   serverTimestamp
 } from 'firebase/firestore'
-import { getAnalytics, isSupported } from 'firebase/analytics'
+import {
+  mergePortfolios,
+  normalizePortfolio,
+  portfolioFingerprint,
+  estimateSizeBytes,
+  FIRESTORE_SOFT_LIMIT_BYTES,
+  SCHEMA_VERSION
+} from './portfolioSync'
 
+// Firebase web config values are public identifiers (not secrets); access is
+// protected by firestore.rules. Env vars override them for other projects.
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyCklW75pWdpTOaxiVIz8OFRNR7EaaUuD14",
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "vishnucrm-90dcc.firebaseapp.com",
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "vishnucrm-90dcc",
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "vishnucrm-90dcc.firebasestorage.app",
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "231097803577",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:231097803577:web:3915b51f22046dc1aabee8",
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-3ZXEX83M0X"
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:231097803577:web:3915b51f22046dc1aabee8"
 }
 
 /**
@@ -48,25 +62,18 @@ export function isFirebaseConfigured() {
 let app = null
 let auth = null
 let db = null
-let analytics = null
 
 try {
-  app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig)
+  const existing = getApps().length > 0
+  app = existing ? getApp() : initializeApp(firebaseConfig)
   auth = getAuth(app)
-  db = getFirestore(app)
-
-  if (typeof window !== 'undefined') {
-    isSupported().then((supported) => {
-      if (supported && app) {
-        analytics = getAnalytics(app)
-      }
-    }).catch(() => {})
-  }
+  // ignoreUndefinedProperties: a stray `undefined` field must never block a sync
+  db = existing ? getFirestore(app) : initializeFirestore(app, { ignoreUndefinedProperties: true })
 } catch (err) {
   console.warn('Firebase initialization warning:', err)
 }
 
-export { app, auth, db, analytics }
+export { app, auth, db }
 
 /**
  * Translate Firebase error codes to user-friendly messages
@@ -111,9 +118,15 @@ export function formatAuthError(error) {
 /**
  * Sign in with email and password
  */
-export async function loginWithEmail(email, password) {
+export async function loginWithEmail(email, password, rememberMe = true) {
   if (!auth) {
     throw new Error('Firebase Authentication is not initialized.')
+  }
+  // "Remember me" off -> session ends when the browser/tab is closed (shared PCs)
+  try {
+    await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence)
+  } catch (err) {
+    console.warn('Could not set auth persistence:', err)
   }
   const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password)
   return userCredential.user
@@ -216,88 +229,99 @@ export function onAuthChange(callback) {
 }
 
 /**
- * Save user portfolio data to Firestore for cloud sync
+ * Keep the Firebase Auth display name in step with the in-app profile name.
  */
-export async function savePortfolioToFirestore(userId, portfolioData) {
-  if (!db || !userId || !portfolioData) return
+export async function updateAccountDisplayName(name) {
+  if (!auth?.currentUser || !name) return
   try {
-    const userDocRef = doc(db, 'users', userId)
-    await setDoc(userDocRef, {
-      portfolio: portfolioData,
-      updatedAt: Date.now()
-    }, { merge: true })
+    await updateProfile(auth.currentUser, { displayName: name })
   } catch (err) {
-    console.warn('Firestore cloud sync notice:', err.message)
-    throw err
+    console.warn('Could not update account display name:', err)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Portfolio cloud sync (users/{uid}.portfolio) — shared format with mobile
+// ---------------------------------------------------------------------------
+
+export class PortfolioTooLargeError extends Error {
+  constructor(bytes) {
+    super(`Portfolio is ${Math.round(bytes / 1024)} KB — close to Firestore's 1 MB document limit.`)
+    this.name = 'PortfolioTooLargeError'
+    this.bytes = bytes
+  }
+}
+
+/** Account fields captured at signup (top level of users/{uid}). */
+function accountFields(docData = {}) {
+  return {
+    displayName: docData.displayName || '',
+    phone: docData.phone || '',
+    gender: docData.gender || '',
+    dob: docData.dob || '',
+    avatar: docData.avatar || ''
+  }
+}
+
+/** Legacy location written by older mobile builds. Read once as a migration fallback. */
+async function readLegacyPortfolio(userId) {
+  try {
+    const subSnap = await getDoc(doc(db, 'users', userId, 'portfolio', 'data'))
+    return subSnap.exists() ? subSnap.data() : null
+  } catch {
+    return null
   }
 }
 
 /**
- * Load user portfolio data from Firestore with subcollection fallback
+ * Live subscription to the user's cloud portfolio.
+ * onData({ portfolio, account }) fires on first load and on every remote change.
+ * Returns an unsubscribe function.
  */
-export async function loadPortfolioFromFirestore(userId) {
-  if (!db || !userId) return null
-  try {
-    // 1. Primary document check: users/{userId}.portfolio
-    const userDocRef = doc(db, 'users', userId)
-    const snapshot = await getDoc(userDocRef)
-    if (snapshot.exists()) {
-      const data = snapshot.data()
-      if (data?.portfolio) return data.portfolio
-    }
-
-    // 2. Fallback check: users/{userId}/portfolio/data
-    const subDocRef = doc(db, 'users', userId, 'portfolio', 'data')
-    const subSnap = await getDoc(subDocRef)
-    if (subSnap.exists()) {
-      return subSnap.data()
-    }
-
-    return null
-  } catch (err) {
-    console.warn('Firestore cloud fetch notice:', err.message)
-    return null
-  }
-}
-
-/**
- * Load user extended profile (phone, gender, dob) from Firestore
- */
-export async function loadUserProfileFromFirestore(userId) {
-  if (!db || !userId) return null
-  try {
-    const userDocRef = doc(db, 'users', userId)
-    const snapshot = await getDoc(userDocRef)
-    if (snapshot.exists()) {
-      const data = snapshot.data()
-      return {
-        displayName: data.displayName || '',
-        email: data.email || '',
-        phone: data.phone || '',
-        gender: data.gender || '',
-        dob: data.dob || '',
-        avatar: data.avatar || ''
+export function subscribeToPortfolio(userId, onData, onError) {
+  if (!db || !userId) return () => {}
+  let legacyChecked = false
+  return onSnapshot(
+    doc(db, 'users', userId),
+    async (snapshot) => {
+      const data = snapshot.exists() ? snapshot.data() : {}
+      let raw = data.portfolio || null
+      if (!raw && !legacyChecked) {
+        legacyChecked = true
+        raw = await readLegacyPortfolio(userId)
       }
+      onData({
+        portfolio: raw ? normalizePortfolio(raw) : null,
+        account: accountFields(data)
+      })
+    },
+    (err) => {
+      console.warn('Firestore listener error:', err.message)
+      onError?.(err)
     }
-    return null
-  } catch (err) {
-    console.warn('Firestore profile fetch notice:', err.message)
-    return null
-  }
+  )
 }
 
 /**
- * Save user extended profile (phone, gender, dob) to Firestore
+ * Merge-safe push: reads the latest cloud copy inside a transaction, merges
+ * local changes into it record-by-record, and writes only if something changed.
+ * Never overwrites newer cloud data. Returns the merged portfolio.
  */
-export async function saveUserProfileToFirestore(userId, profile) {
-  if (!db || !userId || !profile) return
-  try {
-    const userDocRef = doc(db, 'users', userId)
-    await setDoc(userDocRef, {
-      ...profile,
-      updatedAt: serverTimestamp()
-    }, { merge: true })
-  } catch (err) {
-    console.warn('Firestore profile save notice:', err.message)
-  }
+export async function pushPortfolio(userId, localPortfolio) {
+  if (!db || !userId || !localPortfolio) return localPortfolio
+  const ref = doc(db, 'users', userId)
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    const cloudRaw = snap.exists() ? snap.data().portfolio : null
+    const cloud = cloudRaw ? normalizePortfolio(cloudRaw) : null
+    const merged = cloud ? mergePortfolios(localPortfolio, cloud) : normalizePortfolio(localPortfolio)
+    if (cloud && portfolioFingerprint(cloud) === portfolioFingerprint(merged)) {
+      return merged
+    }
+    const size = estimateSizeBytes(merged)
+    if (size > FIRESTORE_SOFT_LIMIT_BYTES) throw new PortfolioTooLargeError(size)
+    // Full replace of the `portfolio` field (merge:true would deep-merge stale map keys)
+    tx.set(ref, { portfolio: merged, schemaVersion: SCHEMA_VERSION, updatedAt: serverTimestamp() }, { mergeFields: ['portfolio', 'schemaVersion', 'updatedAt'] })
+    return merged
+  })
 }

@@ -240,7 +240,7 @@ export default function SavingsTab({ savings = [], onAdd, onUpdateSaving, onDele
               {filteredSavings.map((item) => {
                 const daysRemaining = item.maturity ? getDaysRemaining(item.maturity) : null
                 const estMaturity = item.interest && item.maturity
-                  ? calculateMaturity(item.amount, item.interest, item.startDate || new Date(), item.maturity)
+                  ? calculateMaturity(item.amount, item.interest, item.startDate, item.maturity, item.type)
                   : null
 
                 let maturityBadge = null
@@ -332,7 +332,7 @@ export default function SavingsTab({ savings = [], onAdd, onUpdateSaving, onDele
         {filteredSavings.map((item) => {
           const daysRemaining = item.maturity ? getDaysRemaining(item.maturity) : null
           const estMaturity = item.interest && item.maturity
-            ? calculateMaturity(item.amount, item.interest, item.startDate || new Date(), item.maturity)
+            ? calculateMaturity(item.amount, item.interest, item.startDate, item.maturity, item.type)
             : null
 
           return (

@@ -24,7 +24,7 @@ export default function LoginPage({ onNavigate, onLoginSuccess }) {
 
     setLoading(true)
     try {
-      const user = await loginWithEmail(email, password)
+      const user = await loginWithEmail(email, password, rememberMe)
       if (onLoginSuccess) {
         onLoginSuccess(user)
       }
