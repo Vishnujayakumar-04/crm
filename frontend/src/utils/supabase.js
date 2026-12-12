@@ -80,6 +80,7 @@ export async function registerWithEmail(email, password, fullName, profileDetail
     email: email.trim(),
     password,
     options: {
+      emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
       data: {
         full_name: cleanName,
         phone: cleanPhone
