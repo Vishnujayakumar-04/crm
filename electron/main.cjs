@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron')
+const { app, BrowserWindow, Menu, shell, ipcMain, nativeTheme } = require('electron')
 const path = require('path')
 const fs = require('fs')
 
@@ -27,9 +27,10 @@ function createMainWindow() {
     height: 840,
     minWidth: 1024,
     minHeight: 680,
-    backgroundColor: '#0d0f14',
+    // Match the app's paper colour so resizing never flashes the wrong shade
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0E1211' : '#F4F5F2',
     show: false,
-    title: 'Portfolio CRM — Personal Wealth & Investment Manager',
+    title: 'Portfolio CRM',
     icon: getAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -95,7 +96,7 @@ function createMainWindow() {
               type: 'info',
               title: 'Portfolio CRM',
               message: 'Portfolio CRM v1.0.0',
-              detail: 'Personal Wealth & Investment Manager\nIntegrated with Firebase Cloud Firestore sync.\nDesktop edition built with Electron & React.'
+              detail: 'Personal Wealth & Investment Manager\nIntegrated with Supabase Cloud sync.\nDesktop edition built with Electron & React.'
             })
           }
         }

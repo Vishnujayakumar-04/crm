@@ -3,15 +3,23 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#f97316" />
-  <meta name="description" content="A private personal wealth & portfolio manager for stocks, funds, and savings." />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F5F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0E1211" media="(prefers-color-scheme: dark)" />
+  <meta name="description" content="Your private money tracker: monthly budget, spending, income, investments and savings." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
   <link rel="apple-touch-icon" sizes="512x512" href="/icons/icon-512.png" />
-  <title>Portfolio CRM — Personal Wealth & Money Management</title>
+  <title>Portfolio CRM</title>
+  <script>
+    // Apply the saved theme before first paint (no light flash in dark mode)
+    try {
+      var t = localStorage.getItem('portfolio-crm-theme');
+      if (t === 'dark' || ((!t || t === 'system') && window.matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+    } catch (e) {}
+  </script>
 </head>
 
 <body>

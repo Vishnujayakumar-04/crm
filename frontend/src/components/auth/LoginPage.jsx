@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Eye, EyeOff, Lock, Mail, ArrowRight, Loader2, AlertCircle } from 'lucide-react'
-import { loginWithEmail, formatAuthError, isFirebaseConfigured } from '../../utils/firebase'
+import { Lock, Mail } from 'lucide-react'
+import { loginWithEmail, formatAuthError, isSupabaseConfigured } from '../../utils/supabase'
 import FirebaseConfigAlert from './FirebaseConfigAlert'
+import { TextField, PasswordField, FormError, SubmitButton, TextLink, FormFooter } from './AuthFields'
 
 export default function LoginPage({ onNavigate, onLoginSuccess }) {
   const [email, setEmail] = useState('')
@@ -11,23 +12,17 @@ export default function LoginPage({ onNavigate, onLoginSuccess }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const configured = isFirebaseConfigured()
-
   async function handleSubmit(e) {
     e.preventDefault()
     setError('')
-
     if (!email.trim() || !password) {
-      setError('Please fill in both email and password.')
+      setError('Enter your email address and password.')
       return
     }
-
     setLoading(true)
     try {
       const user = await loginWithEmail(email, password, rememberMe)
-      if (onLoginSuccess) {
-        onLoginSuccess(user)
-      }
+      onLoginSuccess?.(user)
     } catch (err) {
       setError(formatAuthError(err))
     } finally {
@@ -37,111 +32,55 @@ export default function LoginPage({ onNavigate, onLoginSuccess }) {
 
   return (
     <div>
-      {!configured && <FirebaseConfigAlert />}
+      {!isSupabaseConfigured() && <FirebaseConfigAlert />}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {error && (
-          <div className="flex items-start gap-2.5 rounded-xl bg-red-50 p-3 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900/50">
-            <AlertCircle size={15} className="mt-0.5 flex-shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+        <FormError>{error}</FormError>
 
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1.5">
-            Email Address
-          </label>
-          <div className="relative">
-            <Mail size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-            <input
-              type="email"
-              required
-              autoFocus
-              autoComplete="email"
-              className="crm-input pl-11 text-sm font-medium"
-              placeholder="name@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
-        </div>
+        <TextField
+          id="login-email-address"
+          label="Email address"
+          icon={Mail}
+          type="email"
+          autoComplete="email"
+          autoFocus
+          placeholder="name@example.com"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
 
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300">
-              Password
-            </label>
-            <button
-              type="button"
-              onClick={() => onNavigate('forgot-password')}
-              className="text-xs font-semibold text-orange-600 hover:text-orange-500 dark:text-orange-400 transition-colors"
-            >
-              Forgot password?
-            </button>
-          </div>
-          <div className="relative">
-            <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-            <input
-              type={showPassword ? 'text' : 'password'}
-              required
-              autoComplete="current-password"
-              className="crm-input pl-11 pr-11 text-sm font-medium"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-            >
-              {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-            </button>
-          </div>
-        </div>
+        <PasswordField
+          id="login-password"
+          label="Password"
+          icon={Lock}
+          autoComplete="current-password"
+          placeholder="Your password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          show={showPassword}
+          onToggleShow={() => setShowPassword((v) => !v)}
+          labelAside={<TextLink className="text-sm" onClick={() => onNavigate('forgot-password')}>Forgot password?</TextLink>}
+        />
 
-        <div className="flex items-center justify-between pt-1">
-          <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-600 dark:text-gray-400">
-            <input
-              type="checkbox"
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-              className="rounded border-gray-300 text-orange-600 focus:ring-orange-500 h-4 w-4"
-            />
-            <span>Keep me signed in</span>
-          </label>
-        </div>
+        <label className="flex w-fit cursor-pointer items-center gap-2.5 text-sm font-semibold text-muted">
+          <input
+            type="checkbox"
+            checked={rememberMe}
+            onChange={(e) => setRememberMe(e.target.checked)}
+            className="h-[18px] w-[18px] cursor-pointer rounded"
+            style={{ accentColor: 'rgb(var(--brand))' }}
+          />
+          Keep me signed in on this device
+        </label>
 
-        <button
-          type="submit"
-          disabled={loading}
-          className="btn-primary w-full mt-3 py-2.5 text-sm"
-        >
-          {loading ? (
-            <span className="flex items-center gap-2">
-              <Loader2 size={16} className="animate-spin" />
-              <span>Verifying credentials...</span>
-            </span>
-          ) : (
-            <span className="flex items-center justify-center gap-2">
-              <span>Sign In to Dashboard</span>
-              <ArrowRight size={16} />
-            </span>
-          )}
-        </button>
+        <SubmitButton loading={loading} loadingLabel="Signing in…">
+          Sign in
+        </SubmitButton>
       </form>
 
-      <div className="mt-6 pt-5 border-t border-gray-100 dark:border-gray-800 text-center text-xs text-gray-500 dark:text-gray-400">
-        Don't have a Portfolio CRM account yet?{' '}
-        <button
-          type="button"
-          onClick={() => onNavigate('signup')}
-          className="font-bold text-orange-600 hover:text-orange-500 dark:text-orange-400 transition-colors"
-        >
-          Create account
-        </button>
-      </div>
+      <FormFooter>
+        New here? <TextLink onClick={() => onNavigate('signup')}>Create account</TextLink>
+      </FormFooter>
     </div>
   )
 }

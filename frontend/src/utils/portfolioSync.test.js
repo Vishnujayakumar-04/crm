@@ -12,7 +12,11 @@ import {
   addMonths,
   isValidDateString,
   estimateMaturity,
-  profileWithAccountDefaults
+  profileWithAccountDefaults,
+  computeMonthPlan,
+  getMonthBudget,
+  shiftMonth,
+  monthKey
 } from './portfolioSync.js'
 
 const T0 = 1_700_000_000_000
@@ -126,4 +130,73 @@ test('maturity: FD quarterly, PPF annual, RD not estimated', () => {
   assert.equal(estimateMaturity('FD', 100000, 8, '2026-01-01', '2027-01-01'), estimateMaturity('Fixed Deposit', 100000, 8, '2026-01-01', '2027-01-01'))
   assert.ok(Math.abs(estimateMaturity('PPF', 100000, 7.1, '2026-01-01', '2027-01-01') - 107100) < 20)
   assert.equal(estimateMaturity('Recurring Deposit', 5000, 7, '2026-01-01', '2027-01-01'), null)
+})
+
+test('budgets normalise, sort newest first and survive a two-device merge', () => {
+  const a = applyLocalChange(emptyPortfolio(), { ...emptyPortfolio(), budgets: [{ id: 'budget-2026-11', month: '2026-11', amount: '10000', categoryLimits: { Food: 2500, Bad: -5, Zero: 0 } }] }, T0)
+  const b = applyLocalChange(emptyPortfolio(), { ...emptyPortfolio(), budgets: [{ id: 'budget-2026-12', month: '2026-12', amount: 12000 }] }, T0 + 1)
+  const merged = mergePortfolios(a, b, T0 + 2)
+  assert.deepEqual(merged.budgets.map((x) => x.month), ['2026-12', '2026-11'])
+  const nov = merged.budgets.find((x) => x.month === '2026-11')
+  assert.equal(nov.amount, 10000)
+  assert.deepEqual(nov.categoryLimits, { Food: 2500 })
+  // unknown top-level keys from newer clients are kept, not stripped
+  assert.equal(normalizePortfolio({ ...emptyPortfolio(), futureThing: { x: 1 } }).futureThing.x, 1)
+})
+
+test('a budget carries forward to later months until changed', () => {
+  const budgets = [{ month: '2026-09', amount: 8000 }, { month: '2026-11', amount: 10000 }]
+  assert.equal(getMonthBudget(budgets, '2026-08'), null)
+  assert.equal(getMonthBudget(budgets, '2026-10').amount, 8000)
+  assert.equal(getMonthBudget(budgets, '2026-10').inherited, true)
+  assert.equal(getMonthBudget(budgets, '2026-11').inherited, false)
+  assert.equal(getMonthBudget(budgets, '2027-02').amount, 10000)
+})
+
+test('month plan: Rs 10,000 budget, spending, money left and safe-to-spend per day', () => {
+  const p = {
+    ...emptyPortfolio(),
+    budgets: [{ id: 'budget-2026-11', month: '2026-11', amount: 10000, categoryLimits: { Food: 1000, Shopping: 3000 } }],
+    expenses: [
+      { id: 'e1', date: '2026-11-02', amount: 600, category: 'Food' },
+      { id: 'e2', date: '2026-11-05', amount: 700, category: 'Food' },
+      { id: 'e3', date: '2026-11-06', amount: 2200, category: 'Travel' },
+      { id: 'e4', date: '2026-11-07', amount: 5000, category: 'Transfers' },
+      { id: 'e5', date: '2026-10-30', amount: 999, category: 'Food' }
+    ],
+    income: [{ id: 'i1', date: '2026-11-01', amount: 45000, category: 'Salary' }]
+  }
+  const plan = computeMonthPlan(p, '2026-11', new Date(2026, 10, 11))
+  assert.equal(plan.available, 10000)
+  assert.equal(plan.spent, 3500) // transfer and October expense excluded
+  assert.equal(plan.transfers, 5000)
+  assert.equal(plan.left, 6500)
+  assert.equal(plan.daysLeft, 20) // 11th..30th inclusive
+  assert.equal(plan.perDay, 325)
+  assert.equal(plan.earned, 45000)
+  assert.equal(plan.overspent, false)
+  const food = plan.categories.find((c) => c.name === 'Food')
+  assert.equal(food.spent, 1300)
+  assert.equal(food.over, true)
+  const shopping = plan.categories.find((c) => c.name === 'Shopping')
+  assert.equal(shopping.spent, 0)
+  assert.equal(shopping.limit, 3000)
+  assert.ok(!plan.categories.some((c) => c.name === 'Transfers'))
+
+  const over = computeMonthPlan({ ...p, expenses: [...p.expenses, { id: 'e6', date: '2026-11-20', amount: 7000, category: 'Shopping' }] }, '2026-11', new Date(2026, 10, 21))
+  assert.equal(over.overspent, true)
+  assert.equal(over.left, -500)
+  assert.equal(over.perDay, 0)
+})
+
+test('month plan without a budget uses that month\'s income; past months have no days left', () => {
+  const p = { ...emptyPortfolio(), income: [{ id: 'i', date: '2026-10-01', amount: 20000, category: 'Salary' }], expenses: [{ id: 'e', date: '2026-10-03', amount: 500, category: 'Food' }] }
+  const plan = computeMonthPlan(p, '2026-10', new Date(2026, 10, 11))
+  assert.equal(plan.hasBudget, false)
+  assert.equal(plan.available, 20000)
+  assert.equal(plan.left, 19500)
+  assert.equal(plan.daysLeft, 0)
+  assert.equal(shiftMonth('2026-12', 1), '2027-01')
+  assert.equal(shiftMonth('2026-01', -1), '2025-12')
+  assert.equal(monthKey('2026-03-31'), '2026-03')
 })

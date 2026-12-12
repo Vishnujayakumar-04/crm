@@ -17,10 +17,10 @@
  *   stale device can no longer wipe newer data.
  */
 
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 // Collections synced record-by-record (with tombstones on delete).
-export const RECORD_COLLECTIONS = ['holdings', 'savings', 'expenses', 'income', 'history']
+export const RECORD_COLLECTIONS = ['holdings', 'savings', 'expenses', 'income', 'history', 'budgets']
 // Activity feed: union by id, newest first, capped. No tombstones (it is just a log).
 export const ACTIVITY_LIMIT = 30
 export const HISTORY_LIMIT = 60
@@ -53,6 +53,29 @@ const SAVING_TYPE_ALIASES = {
   OTHER: 'Other'
 }
 
+// Shared category lists (web + mobile show the same names)
+export const EXPENSE_CATEGORIES = [
+  'Food',
+  'Groceries',
+  'Rent',
+  'Bills',
+  'Travel',
+  'Fuel',
+  'Shopping',
+  'Healthcare',
+  'Education',
+  'Entertainment',
+  'Subscriptions',
+  'Personal',
+  'Family',
+  'EMI / Loans',
+  'Investments',
+  'Transfers',
+  'Other'
+]
+export const INCOME_CATEGORIES = ['Salary', 'Freelance', 'Business', 'Interest', 'Dividend', 'Bonus', 'Refund', 'Gift', 'Transfers', 'Other']
+export const PAYMENT_METHODS = ['UPI', 'Debit Card', 'Credit Card', 'Cash', 'Bank Transfer', 'Other']
+
 export const DEFAULT_PROFILE = {
   name: '',
   phone: '',
@@ -72,6 +95,7 @@ export function emptyPortfolio() {
     income: [],
     activities: [],
     history: [],
+    budgets: [],
     profile: { ...DEFAULT_PROFILE },
     deleted: {}
   }
@@ -292,6 +316,25 @@ function normalizeSnapshot(rec) {
   })
 }
 
+/** Monthly money plan. id is 'budget-YYYY-MM' so both devices edit the same record. */
+function normalizeBudget(rec) {
+  const month = MONTH_KEY.test(String(rec.month || '')) ? rec.month : String(rec.id || '').replace(/^budget-/, '')
+  const r = baseRecord({ ...rec, id: rec.id || `budget-${month}` })
+  const limits = {}
+  if (r.categoryLimits && typeof r.categoryLimits === 'object') {
+    for (const [cat, value] of Object.entries(r.categoryLimits)) {
+      const n = toNumber(value)
+      if (n > 0) limits[cat] = n
+    }
+  }
+  return stripUndefined({
+    ...r,
+    month: MONTH_KEY.test(month) ? month : '',
+    amount: Math.max(0, toNumber(r.amount)),
+    categoryLimits: limits
+  })
+}
+
 function normalizeActivity(rec) {
   const id = rec.id ? String(rec.id) : newId()
   const timestamp = toMillis(rec.timestamp) || timeFromId(id)
@@ -311,7 +354,8 @@ const NORMALIZERS = {
   savings: normalizeSaving,
   expenses: normalizeCashRecord,
   income: normalizeCashRecord,
-  history: normalizeSnapshot
+  history: normalizeSnapshot,
+  budgets: normalizeBudget
 }
 
 function asArray(value) {
@@ -328,6 +372,11 @@ export function normalizePortfolio(raw) {
   out.activities = asArray(src.activities).map(normalizeActivity)
   const profile = src.profile && typeof src.profile === 'object' ? src.profile : {}
   out.profile = stripUndefined({ ...DEFAULT_PROFILE, ...profile, updatedAt: toMillis(profile.updatedAt) })
+  // Forward compatibility: keep top-level sections a newer app version added,
+  // so an older build never silently drops them when it syncs.
+  for (const [key, value] of Object.entries(src)) {
+    if (!(key in out) && value !== undefined && typeof value !== 'function') out[key] = value
+  }
   out.deleted = {}
   if (src.deleted && typeof src.deleted === 'object') {
     for (const [key, ts] of Object.entries(src.deleted)) {
@@ -354,6 +403,7 @@ function sortPortfolio(p) {
     expenses: [...p.expenses].sort(byCreatedDesc),
     income: [...p.income].sort(byCreatedDesc),
     history: [...p.history].sort(byTimestampAsc).slice(-HISTORY_LIMIT),
+    budgets: [...(p.budgets || [])].filter((b) => b.month).sort((a, b) => (a.month < b.month ? 1 : -1)),
     activities: [...p.activities].sort(byTimestampDesc).slice(0, ACTIVITY_LIMIT)
   }
 }
@@ -464,6 +514,13 @@ export function mergePortfolios(localRaw, remoteRaw, now = Date.now()) {
   merged.activities = [...acts.values()]
 
   merged.profile = toMillis(local.profile.updatedAt) > toMillis(remote.profile.updatedAt) ? local.profile : remote.profile
+  // Unknown (newer-version) top-level sections: keep them, preferring the remote copy
+  for (const src of [local, remote]) {
+    for (const [key, value] of Object.entries(src)) {
+      if (!(key in merged)) merged[key] = value
+      else if (src === remote && !(key in emptyPortfolio())) merged[key] = value
+    }
+  }
   merged.deleted = deleted
   return sortPortfolio(merged)
 }
@@ -505,5 +562,112 @@ export function profileWithAccountDefaults(profile, account = {}) {
     gender: p.gender || account.gender || '',
     dob: p.dob || account.dob || '',
     avatar: p.avatar || account.avatar || ''
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Monthly money plan ("I have ₹10,000 this month — where is it going?")
+// ---------------------------------------------------------------------------
+
+const MONTH_KEY = /^\d{4}-\d{2}$/
+
+/** 'YYYY-MM' for a date (local time). */
+export function monthKey(date = new Date()) {
+  const d = parseLocalDate(date) || new Date()
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`
+}
+
+export function shiftMonth(month, delta) {
+  const [y, m] = month.split('-').map(Number)
+  const d = new Date(y, m - 1 + delta, 1)
+  return monthKey(d)
+}
+
+export function monthLabel(month, opts = { month: 'long', year: 'numeric' }) {
+  const [y, m] = month.split('-').map(Number)
+  return new Date(y, m - 1, 1).toLocaleDateString('en-IN', opts)
+}
+
+/** Records whose 'YYYY-MM-DD' date falls in the month. */
+export function inMonth(items = [], month) {
+  return items.filter((it) => typeof it.date === 'string' && it.date.slice(0, 7) === month)
+}
+
+/**
+ * Budget for a month: the month's own plan, or the latest earlier plan
+ * (set it once and it carries forward until changed). Returns null if none.
+ */
+export function getMonthBudget(budgets = [], month) {
+  let best = null
+  for (const b of budgets) {
+    if (!b.month || b.month > month) continue
+    if (!best || b.month > best.month) best = b
+  }
+  if (!best) return null
+  return { ...best, inherited: best.month !== month }
+}
+
+const sum = (list) => Math.round(list.reduce((acc, it) => acc + (Number(it.amount) || 0), 0) * 100) / 100
+
+/**
+ * Everything the "This month" screens need, computed the same way on web and mobile.
+ * - available: the month's budget if set, else the month's income
+ * - left = available - spent; perDay = left spread over the remaining days (incl. today)
+ */
+export function computeMonthPlan(portfolio, month = monthKey(), today = new Date()) {
+  const expenses = inMonth(portfolio?.expenses || [], month)
+  const income = inMonth(portfolio?.income || [], month)
+  const budget = getMonthBudget(portfolio?.budgets || [], month)
+  // Moving money between your own accounts is neither spending nor earning
+  const isTransfer = (r) => r.category === 'Transfers'
+  const spent = sum(expenses.filter((r) => !isTransfer(r)))
+  const earned = sum(income.filter((r) => !isTransfer(r)))
+  const transfers = sum(expenses.filter(isTransfer))
+  const hasBudget = Boolean(budget && budget.amount > 0)
+  const available = hasBudget ? budget.amount : earned
+  const left = Math.round((available - spent) * 100) / 100
+
+  const [y, m] = month.split('-').map(Number)
+  const daysInMonth = new Date(y, m, 0).getDate()
+  const current = monthKey(today)
+  let daysLeft = 0
+  if (month === current) daysLeft = daysInMonth - today.getDate() + 1
+  else if (month > current) daysLeft = daysInMonth
+  const perDay = daysLeft > 0 && left > 0 ? Math.floor(left / daysLeft) : 0
+
+  // Where the money went, biggest first, with optional per-category limits
+  const byCat = new Map()
+  for (const e of expenses) {
+    if (isTransfer(e)) continue
+    const cat = e.category || 'Other'
+    byCat.set(cat, (byCat.get(cat) || 0) + (Number(e.amount) || 0))
+  }
+  const limits = budget?.categoryLimits || {}
+  for (const cat of Object.keys(limits)) if (!byCat.has(cat)) byCat.set(cat, 0)
+  const categories = [...byCat.entries()]
+    .map(([name, value]) => {
+      const spentCat = Math.round(value * 100) / 100
+      const limit = limits[name] || 0
+      return { name, spent: spentCat, limit, over: limit > 0 && spentCat > limit, share: spent > 0 ? spentCat / spent : 0 }
+    })
+    .sort((a, b) => b.spent - a.spent || b.limit - a.limit)
+
+  return {
+    month,
+    budget,
+    hasBudget,
+    available,
+    earned,
+    spent,
+    transfers,
+    left,
+    usedRatio: available > 0 ? Math.min(spent / available, 1.5) : 0,
+    overspent: available > 0 && spent > available,
+    daysInMonth,
+    daysLeft,
+    perDay,
+    categories,
+    expenses,
+    income
   }
 }

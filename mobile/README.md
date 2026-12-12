@@ -1,104 +1,84 @@
-# Portfolio CRM — Android Mobile Application
+# Portfolio CRM: phone app
 
-Dedicated native mobile application for **Portfolio CRM** (Personal Wealth & Investment Manager), built with React Native and Expo SDK.
+The Android / iOS version of Portfolio CRM, built with Expo SDK 58 (React Native 0.88). It signs in
+to the same Firebase account as the website and desktop app and shows the same data, synced live.
 
-## Key Features
-- **Live Cloud Firestore Sync**: Same data model and merge logic as the web/desktop app (`users/{uid}` → `portfolio`). Offline edits are kept on the phone and merged when back online.
-- **Firebase Authentication**: Email & Password login, signup, and reset with offline persistence via AsyncStorage.
-- **Fintech UI/UX**: Dark mode styling, custom orange/amber branding (`#f97316`), and responsive financial dashboard cards.
-- **Complete Asset Management**:
-  - **Holdings**: Direct equities and mutual funds with live P&L and investment stats.
-  - **Savings & FDs**: Savings accounts and Fixed Deposits with Indian quarterly compounding maturity calculations ($A = P \times (1 + r/400)^{4t}$) and maturity day countdowns.
-  - **Allocation**: Multi-segmented asset class exposure bar and diversification health ratings.
-  - **Settings**: Profile control and manual cloud sync triggers.
+## What is in it
 
----
+- **Home**: this month's money left, the money strip with a "Today" pace marker, what you can
+  spend per day, category limits, recent transactions, net worth, FDs maturing soon.
+- **Money**: transactions by day, month by month. Search, filter by type and category, export
+  a month as CSV, and the Budget view with per-category limits.
+- **Insights**: six months of income vs spending (tap a month, or show it as a table), average
+  spend, share of income kept, categories with month-on-month change, top places, net worth trend.
+- **Wealth**: net worth, investments with gain/loss, savings/FD/PPF with maturity estimates, mix.
+- **Profile**: light / dark / same as phone, sync status and cloud space used, export and
+  restore a JSON backup, delete all records, change password, sign out.
+- **Add button** in the middle of the bottom bar: add an expense or income in a few taps. Past
+  descriptions are suggested and pick their category again.
+- **Statement import**: CSV, `.xlsx` and the "Excel" `.xls` files most Indian banks send. The file
+  is read on the phone; only the transactions you tick are saved. Already-imported rows start unticked.
 
-## Prerequisites
-- Node.js 18+
-- npm or yarn
-- Expo CLI (`npm install -g expo-cli eas-cli`)
-- Android Studio or Expo Go app on an Android device
+Everything is saved on the phone first, so it works offline and syncs when the connection is back.
+The Android back button closes an open sheet first, then returns to Home.
 
----
+## Run it
 
-## Running in Development
+```bash
+cd mobile
+npm install
+npx expo start          # scan the QR code with Expo Go (SDK 58), or press a for an Android emulator
+npm run web             # the same app in a browser
+```
 
-1. Navigate to the mobile directory:
-   ```bash
-   cd mobile
-   ```
+The Firebase project is built in (`src/firebaseConfig.js`). `EXPO_PUBLIC_FIREBASE_*` variables
+override it; `.env.e2e` uses that to point the app at the local emulators for tests.
 
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
+## Build an installable app
 
-3. Start the Expo development server:
-   ```bash
-   npx expo start
-   ```
+Build profiles are in `eas.json`: `preview` makes an APK to install directly, `production` makes
+the AAB the Play Store needs. Version numbers are kept by EAS (`appVersionSource: remote`).
 
-4. Scan the QR code using the **Expo Go** app on your Android phone, or press `a` to launch the Android emulator.
+```bash
+npx eas-cli login
+npx eas-cli init                         # first time only: links an EAS project id into app.json
+npm run build:android                    # APK (preview)
+npm run build:aab                        # Play Store bundle (production)
+```
 
----
+Local build instead of EAS: `npx expo prebuild --platform android`, then
+`cd android && ./gradlew assembleRelease`.
 
-## Building the Android APK
+## Tests
 
-### Option A: Cloud APK Build with EAS (Recommended, No Android Studio needed)
-1. Log in to Expo:
-   ```bash
-   npx eas-cli login
-   ```
-2. Link the project to your Expo account (first time only — writes the EAS project id into app.json):
-   ```bash
-   npx eas-cli init
-   ```
-   Build profiles are already defined in `eas.json` (`preview` = APK, `production` = Play Store AAB).
-3. Generate standalone Android APK:
-   ```bash
-   npx eas-cli build -p android --profile preview
-   ```
-   *EAS will compile and provide a direct download link to install `Portfolio-CRM.apk` on any Android device.*
+The app's screens are tested in a phone-sized browser through react-native-web, against the
+Firebase emulators. See "Tests" in the main [README](../README.md):
 
-### Option B: Local Android Build
-1. Prebuild native Android project:
-   ```bash
-   npx expo prebuild --platform android
-   ```
-2. Build debug or release APK using Gradle:
-   ```bash
-   cd android
-   ./gradlew assembleRelease
-   ```
-   *Output APK will be generated at `android/app/build/outputs/apk/release/app-release.apk`.*
+```bash
+npm run build:web:e2e                     # in mobile/
+cd ../frontend && npm run e2e:mobile      # 11 journeys, including web <-> phone live sync
+```
 
----
+## Layout
 
-## Project Structure
 ```
 mobile/
-├── App.js                   # Root container, auth gate, bottom navigation
-├── app.json                 # Expo & Android package configuration
-├── package.json             # React Native dependencies
-├── src/
-│   ├── firebaseConfig.js    # Firebase Auth & Cloud Firestore sync
-│   ├── utils/
-│   │   ├── portfolioSync.js # SHARED with web: data model + merge (keep identical)
-│   │   └── calculations.js  # Totals, FD maturity, cash flow (same rules as web)
-│   └── screens/
-│       ├── AuthScreen.js         # Login, signup, password reset
-│       ├── DashboardScreen.js    # Net worth card, breakdown, activities
-│       ├── HoldingsScreen.js     # Stocks and mutual funds manager
-│       ├── SavingsScreen.js      # Savings & Fixed Deposits with FD compounding
-│       ├── AllocationScreen.js   # Visual asset class distribution
-│       ├── ExpensesScreen.js     # Expenses and income
-│       └── SettingsScreen.js     # User profile, cloud sync status
+  App.js                 theme, sync engine, navigation, all data actions, sheets, toasts
+  index.js               entry point
+  app.json               Expo config (icon, splash, Android package com.portfoliocrm.app)
+  src/firebaseConfig.js  sign-in and the merge-safe Firestore push / live listener
+  src/screens/           Auth, Home, Money, Insights, Wealth, Profile
+  src/sheets/            Transaction, Budget, Import, Holding, Savings, Profile
+  src/ui/                theme, kit (buttons, inputs, sheets, dialogs, toasts), money strip,
+                         transaction list, date picker, categories, formatting
+  src/utils/             portfolioSync.js, statementImport.js, spreadsheetReader.js (identical to
+                         the web copies; `npm run check:shared` in the repo root checks this),
+                         data.js (summaries, backup), files.js (pick / share files)
 ```
 
----
+## Good to know
 
-## Before publishing to the Play Store
-
-- Expo SDK 51 targets an older Android API level than Google Play currently requires for new apps/updates. Upgrade with `npx expo install expo@latest --fix` (then test) before a store release. Sideloaded APKs are not affected.
-- The icons in `assets/` are copied from the web app (512px). Replace them with 1024px artwork for the best store listing.
+- Changing the profile photo is done on the website; the phone shows it.
+- The whole portfolio is one Firestore document (1 MB limit). Profile shows how much is used.
+- Old binary Excel 97–2003 `.xls` files and PDFs can't be imported; download CSV or `.xlsx`
+  from net banking instead.

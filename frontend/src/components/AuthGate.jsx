@@ -9,15 +9,11 @@ export default function AuthGate({ onUnlock, theme, onToggleTheme }) {
   const [page, setPage] = useState('login')
   const [oobCode, setOobCode] = useState('')
 
-  // Inspect URL parameters for Firebase email action links
+  // Inspect URL hash for Supabase password recovery redirect
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search)
-      const mode = params.get('mode')
-      const code = params.get('oobCode')
-
-      if ((mode === 'resetPassword' || mode === 'reset') && code) {
-        setOobCode(code)
+      const hash = window.location.hash || ''
+      if (hash.includes('type=recovery')) {
         setPage('reset-password')
       }
     } catch {
@@ -28,19 +24,19 @@ export default function AuthGate({ onUnlock, theme, onToggleTheme }) {
   const pageHeaders = {
     login: {
       title: 'Welcome back',
-      subtitle: 'Sign in to access your portfolio, holdings, and fixed deposits.'
+      subtitle: 'Sign in to see this month\'s money, spending and savings.'
     },
     signup: {
-      title: 'Create an account',
-      subtitle: 'Join Portfolio CRM to track your Indian shares, funds, and savings in one place.'
+      title: 'Create your account',
+      subtitle: 'Set what you have for the month and see what is left, every day.'
     },
     'forgot-password': {
-      title: 'Forgot your password?',
-      subtitle: 'Enter your registered email address to receive a secure Firebase reset link.'
+      title: 'Reset your password',
+      subtitle: 'Enter the email you signed up with and we will send you a link to set a new one.'
     },
     'reset-password': {
-      title: 'Create new password',
-      subtitle: 'Choose a strong new password to protect your wealth portfolio.'
+      title: 'Set a new password',
+      subtitle: 'Choose a password with at least 6 characters.'
     }
   }
 

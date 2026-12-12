@@ -1,61 +1,17 @@
-import { useEffect, useState, useMemo, useRef, useCallback } from 'react'
-import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell
-} from 'recharts'
-import {
-  LayoutDashboard,
-  WalletCards,
-  Landmark,
-  PieChart as PieIcon,
-  TrendingUp,
-  Settings,
-  User,
-  Sun,
-  Moon,
-  LockKeyhole,
-  LogOut,
-  Plus,
-  Search,
-  Bell,
-  Calendar,
-  Clock,
-  ArrowUpRight,
-  ArrowDownRight,
-  ChevronRight,
-  ChevronDown,
-  Camera,
-  Activity,
-  Menu,
-  X,
-  UserCheck,
-  Loader2,
-  Receipt,
-  Cloud,
-  CloudOff,
-  CheckCircle2,
-  AlertCircle,
-  Info,
-  RefreshCw
-} from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Home, Wallet, ChartColumn, PiggyBank, Plus, Loader2, Cloud, CloudOff, RefreshCw, AlertTriangle, Moon, Sun } from 'lucide-react'
 import AuthGate from './components/AuthGate'
-import HoldingsTab from './components/HoldingsTab'
-import SavingsTab from './components/SavingsTab'
-import AllocationTab from './components/AllocationTab'
-import ExpenseTab from './components/ExpenseTab'
-import ReportsTab from './components/ReportsTab'
-import ProfileTab from './components/ProfileTab'
-import HoldingModal from './components/HoldingModal'
-import SavingsModal from './components/SavingsModal'
+import HomeScreen from './screens/HomeScreen'
+import MoneyScreen from './screens/MoneyScreen'
+import ProfileScreen from './screens/ProfileScreen'
+import TransactionSheet from './sheets/TransactionSheet'
+import BudgetSheet from './sheets/BudgetSheet'
+import HoldingSheet from './sheets/HoldingSheet'
+import SavingsSheet from './sheets/SavingsSheet'
+import ProfileSheet from './sheets/ProfileSheet'
+import { UIContext, Toasts, ConfirmDialog, Avatar, cx, IconButton } from './ui/primitives'
+import { money } from './ui/format'
 import {
-  fmtINR,
   getTheme,
   saveTheme,
   loadUserData,
@@ -63,13 +19,7 @@ import {
   clearLocalUserData,
   isLocalDirty,
   setLocalDirty,
-  newId,
-  createActivityRecord,
-  getDaysRemaining,
-  computeCashFlowSummary,
-  computePortfolioSummary,
-  todayLocal,
-  toLocalDateString
+  computePortfolioSummary
 } from './utils/storage'
 import {
   onAuthChange,
@@ -77,40 +27,58 @@ import {
   subscribeToPortfolio,
   pushPortfolio,
   updateAccountDisplayName,
+  sendPasswordReset,
   PortfolioTooLargeError
-} from './utils/firebase'
+} from './utils/supabase'
 import {
   applyLocalChange,
   mergePortfolios,
   emptyPortfolio,
   portfolioFingerprint,
-  profileWithAccountDefaults
+  profileWithAccountDefaults,
+  computeMonthPlan,
+  monthKey,
+  todayLocal
 } from './utils/portfolioSync'
 
+// Chart-heavy screens load on first visit
+const InsightsScreen = lazy(() => import('./screens/InsightsScreen'))
+const WealthScreen = lazy(() => import('./screens/WealthScreen'))
+const ImportSheet = lazy(() => import('./sheets/ImportSheet'))
+
 const PUSH_DEBOUNCE_MS = 1200
-
-const navItems = [
-  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { id: 'holdings', label: 'Shares & Funds', icon: WalletCards },
-  { id: 'savings', label: 'Savings & FDs', icon: Landmark },
-  { id: 'allocation', label: 'Allocation', icon: PieIcon },
-  { id: 'expenses', label: 'Expenses', icon: Receipt },
-  { id: 'reports', label: 'Reports', icon: TrendingUp },
-  { id: 'profile', label: 'Profile', icon: User },
+const TABS = ['home', 'money', 'insights', 'wealth', 'profile']
+const NAV = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'money', label: 'Money', icon: Wallet },
+  { id: 'insights', label: 'Insights', icon: ChartColumn },
+  { id: 'wealth', label: 'Wealth', icon: PiggyBank }
 ]
+const TITLES = { home: 'Home', money: 'Money', insights: 'Insights', wealth: 'Wealth', profile: 'Profile' }
 
-function initialTheme() {
-  const stored = getTheme()
-  if (stored) return stored
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+function tabFromHash() {
+  const h = window.location.hash.replace('#', '')
+  return TABS.includes(h) ? h : 'home'
+}
+
+function resolveTheme(pref) {
+  if (pref === 'dark' || pref === 'light') return pref
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
-  const [theme, setTheme] = useState(initialTheme)
-  const [tab, setTab] = useState('dashboard')
+  const [themePref, setThemePref] = useState(() => getTheme() || 'dark')
+  const [resolvedTheme, setResolvedTheme] = useState(() => resolveTheme(getTheme() || 'dark'))
+  const [tab, setTabState] = useState(tabFromHash)
   const [data, setData] = useState(emptyPortfolio)
+  const [cloudReady, setCloudReady] = useState(false)
+  const [moneyMonth, setMoneyMonth] = useState(() => monthKey())
+  const [sheet, setSheet] = useState(null)
+  const [toasts, setToasts] = useState([])
+  const [confirmState, setConfirmState] = useState(null)
+  const [lastSyncedAt, setLastSyncedAt] = useState(null)
 
   // Sync bookkeeping (refs so async callbacks always see the latest values)
   const dataRef = useRef(data)
@@ -120,29 +88,66 @@ export default function App() {
   const pushingRef = useRef(false)
   dataRef.current = data
 
-  // Modals
-  const [isHoldingModalOpen, setIsHoldingModalOpen] = useState(false)
-  const [isSavingsModalOpen, setIsSavingsModalOpen] = useState(false)
-  const [showAddMenu, setShowAddMenu] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-
   // Sync state: 'synced' | 'syncing' | 'offline' | 'error'
   const [syncState, setSyncState] = useState(() => (typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced'))
 
-  // Toast notifications state
-  const [toasts, setToasts] = useState([])
-
-  function showToast(message, type = 'success') {
+  // ---------------------------------------------------------------------------
+  // Toasts + confirm (shared with every screen through UIContext)
+  // ---------------------------------------------------------------------------
+  const toast = useCallback((message, type = 'success', action) => {
     const id = Date.now() + Math.random()
-    setToasts((curr) => [...curr, { id, message, type }])
-    setTimeout(() => {
-      setToasts((curr) => curr.filter((t) => t.id !== id))
-    }, 3500)
+    setToasts((curr) => [...curr.slice(-2), { id, message, type, action }])
+    setTimeout(() => setToasts((curr) => curr.filter((t) => t.id !== id)), action ? 6000 : 3500)
+  }, [])
+  const dismissToast = useCallback((id) => setToasts((curr) => curr.filter((t) => t.id !== id)), [])
+  const confirmResolver = useRef(null)
+  const confirm = useCallback(
+    (opts) =>
+      new Promise((resolve) => {
+        confirmResolver.current = resolve
+        setConfirmState(opts)
+      }),
+    []
+  )
+  function resolveConfirm(value) {
+    confirmResolver.current?.(value)
+    confirmResolver.current = null
+    setConfirmState(null)
   }
+  const ui = useMemo(() => ({ toast, confirm }), [toast, confirm])
 
-  function dismissToast(id) {
-    setToasts((curr) => curr.filter((t) => t.id !== id))
-  }
+  // ---------------------------------------------------------------------------
+  // Navigation (hash based, so browser back/forward and refresh keep the tab)
+  // ---------------------------------------------------------------------------
+  const go = useCallback((next) => {
+    if (!TABS.includes(next)) return
+    if (window.location.hash !== `#${next}`) window.location.hash = next
+    setTabState(next)
+    window.scrollTo({ top: 0 })
+  }, [])
+  useEffect(() => {
+    const onHash = () => setTabState(tabFromHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  // ---------------------------------------------------------------------------
+  // Theme: light / dark / follow the device
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const apply = () => {
+      const resolved = resolveTheme(themePref)
+      setResolvedTheme(resolved)
+      document.documentElement.classList.toggle('dark', resolved === 'dark')
+      document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', resolved === 'dark' ? '#090D16' : '#F5F7FA'))
+    }
+    apply()
+    saveTheme(themePref)
+    if (themePref !== 'system' || !media) return undefined
+    media.addEventListener('change', apply)
+    return () => media.removeEventListener('change', apply)
+  }, [themePref])
 
   // ---------------------------------------------------------------------------
   // Cloud sync engine
@@ -184,11 +189,12 @@ export default function App() {
         pushAgainRef.current = true // edits arrived while pushing
       }
       setSyncState('synced')
+      setLastSyncedAt(Date.now())
       return true
     } catch (err) {
       console.warn('Cloud sync failed:', err)
       if (err instanceof PortfolioTooLargeError) {
-        showToast('Cloud storage is almost full for this account. Export a backup and remove old expenses or the profile photo.', 'error')
+        toast('Cloud storage for this account is almost full. Export a backup, then delete old transactions or the profile photo.', 'error')
       }
       setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
       return false
@@ -235,6 +241,7 @@ export default function App() {
     clearTimeout(pushTimerRef.current)
     uidRef.current = currentUid
     cloudReadyRef.current = false
+    setCloudReady(false)
 
     if (!currentUid) {
       dataOwnerRef.current = null
@@ -260,13 +267,15 @@ export default function App() {
         dataRef.current = withProfile
         setData(withProfile)
         cloudReadyRef.current = true
+        setCloudReady(true)
 
-        const hasContent = ['holdings', 'savings', 'expenses', 'income'].some((k) => withProfile[k].length > 0)
+        const hasContent = ['holdings', 'savings', 'expenses', 'income', 'budgets'].some((k) => withProfile[k].length > 0)
         const differsFromCloud = cloud ? portfolioFingerprint(merged) !== portfolioFingerprint(cloud) : hasContent
         if (differsFromCloud || isLocalDirty(currentUid)) {
           schedulePush()
         } else if (!pushingRef.current) {
           setSyncState('synced')
+          setLastSyncedAt(Date.now())
         }
       },
       () => setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
@@ -290,7 +299,7 @@ export default function App() {
   useEffect(() => {
     function handleOnline() {
       if (uidRef.current && isLocalDirty(uidRef.current)) {
-        showToast('Back online. Syncing your changes...', 'info')
+        toast('Back online. Syncing your changes.', 'info')
         schedulePush()
       } else {
         setSyncState('synced')
@@ -298,7 +307,7 @@ export default function App() {
     }
     function handleOffline() {
       setSyncState('offline')
-      showToast('You are offline. Changes are saved on this device and will sync automatically.', 'info')
+      toast('You are offline. Changes are saved on this device and will sync when you reconnect.', 'info')
     }
     const retry = setInterval(() => {
       const uid = uidRef.current
@@ -313,1294 +322,410 @@ export default function App() {
     }
   }, [])
 
-  async function triggerManualSync() {
+  async function syncNow() {
     if (!currentUser) return
     if (!navigator.onLine) {
       setSyncState('offline')
-      showToast('You are offline. Changes are saved on this device and will sync later.', 'error')
+      toast('You are offline. Changes are saved on this device and will sync later.', 'error')
       return
     }
     const ok = await pushNow({ manual: true })
-    showToast(
-      ok ? 'Everything is synced with the cloud.' : 'Sync failed. Your changes are safe on this device and will retry automatically.',
-      ok ? 'success' : 'error'
-    )
+    toast(ok ? 'Everything is synced.' : 'Sync failed. Your changes are safe on this device and will retry automatically.', ok ? 'success' : 'error')
   }
 
-
-  // Calculate high-level financial summary
+  // ---------------------------------------------------------------------------
+  // Derived numbers
+  // ---------------------------------------------------------------------------
   const summary = useMemo(() => computePortfolioSummary(data.holdings, data.savings), [data.holdings, data.savings])
+  const thisMonth = monthKey()
+  const homePlan = useMemo(() => computeMonthPlan(data, thisMonth), [data.expenses, data.income, data.budgets, thisMonth])
 
-  // Handlers for data manipulation
-  function handleAddHolding(holding) {
-    const activity = createActivityRecord('BUY', `Bought ${holding.name}`, `${holding.qty} units @ ${fmtINR(holding.buy)}`, holding.qty * holding.buy, 'Added', true)
-    update((curr) => ({
-      ...curr,
-      holdings: [holding, ...curr.holdings],
-      activities: [activity, ...(curr.activities || [])].slice(0, 20)
-    }))
-    showToast(`Added ${holding.name} to portfolio`)
-  }
+  // One net-worth snapshot per day, kept up to date automatically (feeds the trend chart).
+  // Deterministic id so two devices write the same record instead of duplicates.
+  useEffect(() => {
+    if (!cloudReady || !currentUid) return
+    if (!data.holdings.length && !data.savings.length) return
+    const day = todayLocal()
+    const existing = data.history.find((h) => h.id === `snap-${day}`)
+    if (existing && Math.round(existing.netWorth) === Math.round(summary.netWorth) && Math.round(existing.invested) === Math.round(summary.invested)) return
+    const t = setTimeout(() => recordSnapshot({ silent: true }), 1500)
+    return () => clearTimeout(t)
+  }, [cloudReady, currentUid, summary.netWorth, summary.invested])
 
-  function handleUpdateHoldingPrice(id, newPrice) {
+  // ---------------------------------------------------------------------------
+  // Actions (every edit goes through update() so it syncs everywhere)
+  // ---------------------------------------------------------------------------
+  const collectionOf = (kind) => (kind === 'income' ? 'income' : 'expenses')
+
+  function saveTransaction(kind, record, originalKind) {
+    const target = collectionOf(kind)
+    const from = originalKind ? collectionOf(originalKind) : null
     update((curr) => {
-      const item = curr.holdings.find((h) => h.id === id)
-      const activity = item
-        ? createActivityRecord('UPDATE', `Updated ${item.name}`, `New price ${fmtINR(newPrice)}`, (item.qty || 0) * newPrice, 'Updated', true)
-        : null
-
-      return {
-        ...curr,
-        holdings: curr.holdings.map((h) => h.id === id ? { ...h, current: newPrice } : h),
-        activities: activity ? [activity, ...(curr.activities || [])].slice(0, 20) : curr.activities
-      }
+      const next = { ...curr }
+      if (from && from !== target) next[from] = curr[from].filter((r) => r.id !== record.id)
+      const list = next[target] || []
+      next[target] = list.some((r) => r.id === record.id) ? list.map((r) => (r.id === record.id ? record : r)) : [record, ...list]
+      return next
     })
-    showToast('Market price updated')
+    toast(originalKind ? 'Transaction updated' : `${kind === 'income' ? 'Income' : 'Expense'} of ${money(record.amount)} added`)
   }
 
-  function handleUpdateHolding(updated) {
-    update((curr) => ({
-      ...curr,
-      holdings: curr.holdings.map((h) => h.id === updated.id ? updated : h),
-      activities: [
-        createActivityRecord('UPDATE', `Edited ${updated.name}`, `Position modified`, updated.qty * updated.current, 'Updated', true),
-        ...(curr.activities || [])
-      ].slice(0, 20)
-    }))
-    showToast(`Updated position for ${updated.name}`)
+  function deleteTransaction(kind, id) {
+    const key = collectionOf(kind)
+    const removed = dataRef.current[key].find((r) => r.id === id)
+    update((curr) => ({ ...curr, [key]: curr[key].filter((r) => r.id !== id) }))
+    toast('Transaction deleted', 'info', removed ? { label: 'Undo', onClick: () => update((curr) => ({ ...curr, [key]: [removed, ...curr[key]] })) } : undefined)
   }
 
-  function handleDeleteHolding(id) {
-    const holdingName = data.holdings.find((h) => h.id === id)?.name || 'Position'
+  function importTransactions({ expenses, income }) {
+    update((curr) => ({ ...curr, expenses: [...expenses, ...curr.expenses], income: [...income, ...curr.income] }))
+    const n = expenses.length + income.length
+    toast(`Imported ${n} transaction${n === 1 ? '' : 's'}`)
+  }
+
+  function saveBudget(month, { amount, categoryLimits }) {
+    const id = `budget-${month}`
     update((curr) => {
-      const item = curr.holdings.find((h) => h.id === id)
-      const activity = item
-        ? createActivityRecord('SELL', `Removed ${item.name}`, `${item.qty} units`, (item.qty || 0) * (item.current || 0), 'Deleted', false)
-        : null
-
-      return {
-        ...curr,
-        holdings: curr.holdings.filter((h) => h.id !== id),
-        activities: activity ? [activity, ...(curr.activities || [])].slice(0, 20) : curr.activities
-      }
+      const rec = { ...(curr.budgets.find((b) => b.id === id) || {}), id, month, amount, categoryLimits }
+      const exists = curr.budgets.some((b) => b.id === id)
+      return { ...curr, budgets: exists ? curr.budgets.map((b) => (b.id === id ? rec : b)) : [rec, ...curr.budgets] }
     })
-    showToast(`Deleted ${holdingName} from portfolio`, 'info')
+    toast('Budget saved')
   }
 
-  function handleAddSavings(saving) {
-    const activity = createActivityRecord('SAVINGS', `Added ${saving.name}`, `${saving.type}${saving.interest ? ` (${saving.interest}% p.a.)` : ''}`, saving.amount, 'Added', true)
-    update((curr) => ({
-      ...curr,
-      savings: [saving, ...curr.savings],
-      activities: [activity, ...(curr.activities || [])].slice(0, 20)
-    }))
-    showToast(`Registered ${saving.name}`)
+  function removeBudget(month) {
+    update((curr) => ({ ...curr, budgets: curr.budgets.filter((b) => b.month !== month) }))
+    toast('Budget removed', 'info')
   }
 
-  function handleUpdateSaving(updated) {
-    update((curr) => ({
-      ...curr,
-      savings: curr.savings.map((s) => s.id === updated.id ? updated : s),
-      activities: [
-        createActivityRecord('SAVINGS', `Edited ${updated.name}`, `${updated.type}`, updated.amount, 'Updated', true),
-        ...(curr.activities || [])
-      ].slice(0, 20)
-    }))
-    showToast(`Updated ${updated.name}`)
-  }
-
-  function handleDeleteSavings(id) {
-    const savingName = data.savings.find((s) => s.id === id)?.name || 'Account'
+  function saveRecord(key, record, label) {
     update((curr) => {
-      const item = curr.savings.find((s) => s.id === id)
-      const activity = item
-        ? createActivityRecord('SAVINGS', `Closed ${item.name}`, `${item.type}`, item.amount, 'Closed', false)
-        : null
-
-      return {
-        ...curr,
-        savings: curr.savings.filter((s) => s.id !== id),
-        activities: activity ? [activity, ...(curr.activities || [])].slice(0, 20) : curr.activities
-      }
+      const exists = curr[key].some((r) => r.id === record.id)
+      return { ...curr, [key]: exists ? curr[key].map((r) => (r.id === record.id ? record : r)) : [record, ...curr[key]] }
     })
-    showToast(`Removed ${savingName}`, 'info')
+    toast(label)
   }
 
-  // Expense Handlers
-  function handleAddExpense(expense) {
-    const activity = createActivityRecord(
-      'EXPENSE',
-      `Spent on ${expense.category}`,
-      `${expense.description || expense.category} (${expense.paymentMethod || 'UPI'})`,
-      expense.amount,
-      'Logged',
-      false
-    )
-    update((curr) => ({
-      ...curr,
-      expenses: [expense, ...(curr.expenses || [])],
-      activities: [activity, ...(curr.activities || [])].slice(0, 20)
-    }))
-    showToast(`Logged ${expense.category} expense of ${fmtINR(expense.amount)}`)
+  function deleteRecord(key, id, label) {
+    const removed = dataRef.current[key].find((r) => r.id === id)
+    update((curr) => ({ ...curr, [key]: curr[key].filter((r) => r.id !== id) }))
+    toast(label, 'info', removed ? { label: 'Undo', onClick: () => update((curr) => ({ ...curr, [key]: [removed, ...curr[key]] })) } : undefined)
   }
 
-  function handleUpdateExpense(updated) {
-    update((curr) => ({
-      ...curr,
-      expenses: (curr.expenses || []).map((e) => (e.id === updated.id ? updated : e))
-    }))
-    showToast(`Updated expense record`)
-  }
-
-  function handleDeleteExpense(id) {
-    update((curr) => ({
-      ...curr,
-      expenses: (curr.expenses || []).filter((e) => e.id !== id)
-    }))
-    showToast('Expense record deleted', 'info')
-  }
-
-  // Income Handlers
-  function handleAddIncome(inc) {
-    const activity = createActivityRecord(
-      'INCOME',
-      `Received ${inc.category}`,
-      inc.description || inc.category,
-      inc.amount,
-      'Received',
-      true
-    )
-    update((curr) => ({
-      ...curr,
-      income: [inc, ...(curr.income || [])],
-      activities: [activity, ...(curr.activities || [])].slice(0, 20)
-    }))
-    showToast(`Logged ${inc.category} income of ${fmtINR(inc.amount)}`)
-  }
-
-  function handleUpdateIncome(updated) {
-    update((curr) => ({
-      ...curr,
-      income: (curr.income || []).map((i) => (i.id === updated.id ? updated : i))
-    }))
-    showToast('Income record updated')
-  }
-
-  function handleDeleteIncome(id) {
-    update((curr) => ({
-      ...curr,
-      income: (curr.income || []).filter((i) => i.id !== id)
-    }))
-    showToast('Income record deleted', 'info')
-  }
-
-  function handleTakeSnapshot() {
-    const now = new Date()
-    const today = todayLocal()
-    const dateLabel = now.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })
-    const newSnapshot = {
-      id: newId(),
-      timestamp: now.getTime(),
-      day: today, // full YYYY-MM-DD so "Nov 18" this year never replaces last year's
-      date: dateLabel,
-      netWorth: summary.netWorth,
-      invested: summary.invested,
-      current: summary.current,
-      savings: summary.savings
+  function recordSnapshot({ silent = false } = {}) {
+    const day = todayLocal()
+    const s = computePortfolioSummary(dataRef.current.holdings, dataRef.current.savings)
+    const snap = {
+      id: `snap-${day}`,
+      timestamp: Date.now(),
+      day,
+      date: new Date().toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
+      netWorth: s.netWorth,
+      invested: s.invested,
+      current: s.current,
+      savings: s.savings
     }
     update((curr) => {
-      // one snapshot per calendar day: replace today's, keep every other day
-      const filteredHistory = (curr.history || []).filter(
-        (h) => (h.day || (h.timestamp ? toLocalDateString(new Date(h.timestamp)) : '')) !== today
-      )
-      return {
-        ...curr,
-        history: [...filteredHistory, newSnapshot].slice(-60),
-        activities: [
-          createActivityRecord('SNAPSHOT', 'Portfolio Snapshot', `Captured Net Worth: ${fmtINR(summary.netWorth)}`, summary.netWorth, 'Saved', true),
-          ...(curr.activities || [])
-        ].slice(0, 20)
-      }
+      // one snapshot per calendar day (older builds used random ids)
+      const others = curr.history.filter((h) => h.id !== snap.id && h.day !== day)
+      return { ...curr, history: [...others, snap].slice(-60) }
     })
-    showToast('Daily net worth snapshot recorded')
+    if (!silent) toast(`Net worth of ${money(s.netWorth, { whole: true })} recorded for today`)
   }
 
-  function handleUpdateProfile(newProfile) {
-    update((curr) => ({
-      ...curr,
-      profile: { ...(curr.profile || {}), ...newProfile }
-    }))
-    if (newProfile.name && newProfile.name !== currentUser?.displayName) {
-      updateAccountDisplayName(newProfile.name)
-    }
-    showToast('Profile information updated')
+  function updateProfile(profile) {
+    update((curr) => ({ ...curr, profile: { ...(curr.profile || {}), ...profile } }))
+    if (profile.name && profile.name !== currentUser?.displayName) updateAccountDisplayName(profile.name)
+    toast('Profile saved')
   }
 
   /** Replaces all data (backup import). Goes through update() so it syncs correctly. */
-  function handleReplaceAllData(imported) {
+  function replaceAllData(imported) {
     update((curr) => ({ ...imported, deleted: curr.deleted || {} }))
+    toast('Backup restored')
   }
 
   /** Deletes every record for this account on all devices (profile is kept). */
-  function handleResetAll() {
+  function resetAll() {
     update((curr) => ({ ...emptyPortfolio(), profile: curr.profile, deleted: curr.deleted || {} }))
-    showToast('All portfolio records deleted', 'info')
+    toast('All records deleted', 'info')
   }
 
-  async function handleLogout() {
+  async function sendResetEmail() {
+    try {
+      await sendPasswordReset(currentUser.email)
+      toast(`Password reset link sent to ${currentUser.email}`)
+    } catch (err) {
+      toast(err?.message || 'Could not send the reset email. Try again later.', 'error')
+    }
+  }
+
+  async function logout() {
     const uid = currentUser?.uid
     if (uid && isLocalDirty(uid)) {
       const ok = await pushNow({ manual: true })
-      if (!ok && !window.confirm('Some changes have not reached the cloud yet (you may be offline). Signing out will remove them from this device. Sign out anyway?')) {
-        return
+      if (!ok) {
+        const leave = await confirm({
+          title: 'Sign out without syncing?',
+          message: 'Some changes have not reached the cloud yet (you may be offline). Signing out removes them from this device.',
+          confirmLabel: 'Sign out anyway',
+          danger: true
+        })
+        if (!leave) return
       }
     }
     clearTimeout(pushTimerRef.current)
     uidRef.current = null
     if (uid) clearLocalUserData(uid)
+    setSheet(null)
     await logoutUser()
     setCurrentUser(null)
-    setTab('dashboard')
+    go('home')
   }
 
-  // Initial Authentication Splash Screen
+  const actions = {
+    saveTransaction,
+    deleteTransaction,
+    importTransactions,
+    saveBudget,
+    removeBudget,
+    saveHolding: (rec, isEdit) => saveRecord('holdings', rec, isEdit ? `${rec.name} updated` : `${rec.name} added`),
+    deleteHolding: (id) => deleteRecord('holdings', id, 'Investment removed'),
+    saveSaving: (rec, isEdit) => saveRecord('savings', rec, isEdit ? `${rec.name} updated` : `${rec.name} added`),
+    deleteSaving: (id) => deleteRecord('savings', id, 'Account removed'),
+    recordSnapshot,
+    updateProfile,
+    replaceAllData,
+    resetAll,
+    syncNow,
+    logout,
+    sendResetEmail
+  }
+
+  const openSheet = useCallback((spec) => setSheet(spec), [])
+  const closeSheet = useCallback(() => setSheet(null), [])
+
+  // ---------------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------------
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#f8f9fa] dark:bg-[#0d0f14] flex items-center justify-center p-4">
-        <div className="flex flex-col items-center gap-4 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-tr from-orange-600 to-amber-500 font-heading text-2xl font-extrabold text-white shadow-xl shadow-orange-500/30 animate-pulse">
-            P<span className="text-amber-200">·</span>
-          </div>
-          <div>
-            <p className="font-heading text-sm font-bold text-gray-900 dark:text-white">
-              Portfolio CRM
-            </p>
-            <p className="text-xs text-gray-400 mt-0.5 flex items-center justify-center gap-1.5">
-              <Loader2 size={13} className="animate-spin text-orange-500" />
-              <span>Verifying secure session...</span>
-            </p>
-          </div>
+      <div className="flex min-h-screen items-center justify-center bg-paper">
+        <div className="flex items-center gap-2 text-sm font-semibold text-muted">
+          <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+          Opening your money
         </div>
       </div>
     )
   }
 
-  // If user is not authenticated, display the redesigned AuthGate
   if (!currentUser) {
     return (
-      <AuthGate
-        onUnlock={(user) => setCurrentUser(user)}
-        theme={theme}
-        onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-      />
+      <UIContext.Provider value={ui}>
+        <AuthGate onUnlock={(user) => setCurrentUser(user)} theme={resolvedTheme} onToggleTheme={() => setThemePref(resolvedTheme === 'dark' ? 'light' : 'dark')} />
+      </UIContext.Provider>
     )
   }
 
-  const userName = data.profile?.name || currentUser.displayName || currentUser.email?.split('@')[0] || 'Investor'
-  const userInitials = (userName || 'U').slice(0, 2).toUpperCase()
+  const userName = data.profile?.name || currentUser.displayName || currentUser.email?.split('@')[0] || 'there'
+  const avatar = data.profile?.avatar
+  const addTransaction = () => openSheet({ type: 'transaction', kind: 'expense' })
 
-  // Dynamic greeting based on current local hour
-  const hour = new Date().getHours()
-  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric'
-  })
+  const screenProps = { data, summary, openSheet, go, actions }
+  let screen
+  if (tab === 'home') screen = <HomeScreen {...screenProps} plan={homePlan} userName={userName} />
+  else if (tab === 'money') screen = <MoneyScreen {...screenProps} month={moneyMonth} setMonth={setMoneyMonth} />
+  else if (tab === 'insights') screen = <InsightsScreen {...screenProps} />
+  else if (tab === 'wealth') screen = <WealthScreen {...screenProps} />
+  else screen = (
+    <ProfileScreen
+      {...screenProps}
+      user={currentUser}
+      themePref={themePref}
+      setThemePref={setThemePref}
+      syncState={syncState}
+      lastSyncedAt={lastSyncedAt}
+    />
+  )
 
   return (
-    <div className="min-h-screen bg-[#f8f9fa] dark:bg-[#0d0f14] text-[#0f172a] dark:text-[#f8fafc] flex flex-col md:flex-row">
-      {/* ========================================================= */}
-      {/* DESKTOP SIDEBAR                                          */}
-      {/* ========================================================= */}
-      <aside className="hidden md:flex w-64 flex-col justify-between border-r border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-[#181b22] fixed inset-y-0 left-0 z-30">
-        <div>
-          {/* Logo Branding */}
-          <div className="flex items-center gap-3 px-2 py-3 mb-6">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-tr from-orange-600 to-amber-500 font-heading text-lg font-extrabold text-white shadow-md shadow-orange-500/25">
-              P<span className="text-amber-200">·</span>
-            </div>
-            <div>
-              <h1 className="font-heading font-extrabold text-base tracking-tight text-gray-900 dark:text-white">
-                Portfolio CRM
-              </h1>
-              <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">
-                Private Wealth
-              </p>
-            </div>
+    <UIContext.Provider value={ui}>
+      <div className="min-h-screen bg-paper text-ink md:flex">
+        {/* Desktop sidebar */}
+        <aside className="sticky top-0 hidden h-screen w-[252px] shrink-0 flex-col border-r border-line bg-surface/80 px-4 py-5 backdrop-blur-xl dark:border-white/10 md:flex">
+          <div className="px-2 pb-6">
+            <p className="text-[17px] font-extrabold tracking-tight">Portfolio CRM</p>
+            <p className="text-[12px] font-semibold text-muted">Personal Wealth &amp; Money</p>
           </div>
-
-          {/* Navigation Links */}
-          <nav className="space-y-1.5" aria-label="Main Navigation">
-            {navItems.map(({ id, label, icon: Icon }) => {
-              const active = tab === id
-              return (
-                <button
-                  key={id}
-                  onClick={() => setTab(id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-semibold transition-all duration-150 ${
-                    active
-                      ? 'bg-orange-500 text-white shadow-md shadow-orange-500/25'
-                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800/60 dark:hover:text-gray-200'
-                  }`}
-                >
-                  <Icon size={19} className={active ? 'text-white' : 'text-gray-500 dark:text-gray-400'} />
-                  <span>{label}</span>
-                </button>
-              )
-            })}
-          </nav>
-        </div>
-
-        {/* Sidebar Bottom Controls */}
-        <div className="space-y-2 border-t border-gray-100 pt-4 dark:border-gray-800">
-          <div className="flex items-center justify-between rounded-xl bg-gray-50 p-2 dark:bg-gray-800/40">
-            <button
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
-              title="Toggle light / dark mode"
-            >
-              {theme === 'dark' ? <Sun size={16} className="text-amber-400" /> : <Moon size={16} className="text-gray-600" />}
-              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
-            </button>
-            <button
-              onClick={handleLogout}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition-colors"
-              title="Sign out of your account"
-            >
-              <LogOut size={16} />
-            </button>
-          </div>
-
-          {/* User Profile Mini Bar */}
-          <div
-            onClick={() => setTab('profile')}
-            className="flex items-center gap-3 px-2 py-2 rounded-xl cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+          <button
+            type="button"
+            onClick={addTransaction}
+            className="mb-5 inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-brand-500 to-brand-600 text-[15px] font-bold text-white shadow-[0_6px_18px_-6px_rgb(16_185_129/0.55)] transition-all hover:brightness-110"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-gray-900 to-gray-700 font-heading font-bold text-xs text-white overflow-hidden">
-              {data.profile?.avatar ? (
-                <img src={data.profile.avatar} alt={userName} className="h-full w-full object-cover" />
-              ) : (
-                userInitials
-              )}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="font-heading font-bold text-xs text-gray-900 dark:text-white truncate">
-                {userName}
-              </p>
-              <p className="text-[10px] text-gray-400 truncate">
-                {currentUser.email || 'Authenticated'}
-              </p>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* ========================================================= */}
-      {/* MAIN CONTENT AREA                                         */}
-      {/* ========================================================= */}
-      <div className="flex-1 md:ml-64 flex flex-col min-h-screen pb-20 md:pb-8">
-        {/* Top Header Bar */}
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-gray-200/80 bg-white/90 px-4 md:px-8 backdrop-blur-md dark:border-gray-800/80 dark:bg-[#181b22]/90">
-          {/* Mobile Brand */}
-          <div className="flex items-center gap-2.5 md:hidden">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-tr from-orange-600 to-amber-500 font-heading font-bold text-sm text-white">
-              P
-            </div>
-            <span className="font-heading font-extrabold text-base tracking-tight text-gray-900 dark:text-white">
-              Portfolio
-            </span>
-          </div>
-
-          {/* Desktop Search */}
-          <div className="hidden md:flex items-center relative w-72">
-            <Search size={15} className="absolute left-3 text-gray-400" />
-            <input
-              type="text"
-              placeholder="Search assets, FDs, notes..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="crm-input pl-9 text-xs py-1.5"
-            />
-          </div>
-
-          {/* Right Header Actions */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            {/* Live Cloud Sync Status Badge */}
+            <Plus size={18} strokeWidth={2.4} aria-hidden="true" />
+            Add transaction
+          </button>
+          <nav aria-label="Main" className="flex flex-col gap-0.5">
+            {NAV.map((item) => (
+              <SideLink key={item.id} item={item} active={tab === item.id} onClick={() => go(item.id)} />
+            ))}
+          </nav>
+          <div className="mt-auto space-y-1">
+            <SyncBadge state={syncState} onClick={syncNow} />
             <button
               type="button"
-              onClick={triggerManualSync}
-              className="flex items-center text-xs font-semibold transition-all duration-150 rounded-full focus:outline-none"
-              title="Click to force cloud synchronization"
+              onClick={() => setThemePref(resolvedTheme === 'dark' ? 'light' : 'dark')}
+              className="flex h-10 w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold text-muted hover:bg-sunken hover:text-ink"
             >
-              {syncState === 'synced' && (
-                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 px-2.5 py-1.5 rounded-full transition-colors">
-                  <Cloud size={13} className="text-emerald-500" />
-                  <span className="hidden sm:inline">Cloud Synced</span>
-                </span>
-              )}
-              {syncState === 'syncing' && (
-                <span className="inline-flex items-center gap-1.5 text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1.5 rounded-full">
-                  <Loader2 size={13} className="animate-spin text-orange-500" />
-                  <span className="hidden sm:inline">Syncing...</span>
-                </span>
-              )}
-              {syncState === 'offline' && (
-                <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 rounded-full">
-                  <CloudOff size={13} className="text-amber-500" />
-                  <span className="hidden sm:inline">Offline</span>
-                </span>
-              )}
-              {syncState === 'error' && (
-                <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 px-2.5 py-1.5 rounded-full transition-colors">
-                  <AlertCircle size={13} className="text-red-500" />
-                  <span className="hidden sm:inline">Sync Failed</span>
-                </span>
-              )}
+              {resolvedTheme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+              {resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'}
             </button>
-
-            {/* Quick Add Button with dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setShowAddMenu(!showAddMenu)}
-                className="btn-primary text-xs py-2 px-3.5 sm:px-4"
-              >
-                <Plus size={15} />
-                <span className="hidden sm:inline">Add Asset</span>
-                <ChevronDown size={13} className="opacity-75" />
-              </button>
-
-              {showAddMenu && (
-                <div
-                  className="absolute right-0 mt-2 w-48 rounded-2xl border border-gray-200 bg-white p-1.5 shadow-xl dark:border-gray-800 dark:bg-[#181b22] z-50"
-                  onClick={() => setShowAddMenu(false)}
-                >
-                  <button
-                    onClick={() => setIsHoldingModalOpen(true)}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-orange-50 hover:text-orange-600 dark:text-gray-300 dark:hover:bg-orange-950/30 dark:hover:text-orange-400"
-                  >
-                    <WalletCards size={15} />
-                    <span>Shares &amp; Funds</span>
-                  </button>
-                  <button
-                    onClick={() => setIsSavingsModalOpen(true)}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-orange-50 hover:text-orange-600 dark:text-gray-300 dark:hover:bg-orange-950/30 dark:hover:text-orange-400"
-                  >
-                    <Landmark size={15} />
-                    <span>Savings or FD</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Mobile Theme toggle */}
             <button
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="md:hidden flex h-9 w-9 items-center justify-center rounded-xl bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300"
-              aria-label="Toggle theme"
+              type="button"
+              onClick={() => go('profile')}
+              aria-current={tab === 'profile' ? 'page' : undefined}
+              className={cx('flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-sunken', tab === 'profile' && 'bg-sunken')}
             >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              <Avatar src={avatar} name={userName} size={34} />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-bold">{userName}</span>
+                <span className="block truncate text-xs text-muted">{currentUser.email}</span>
+              </span>
             </button>
-
-            {/* Mobile Logout Button */}
-            <button
-              onClick={handleLogout}
-              className="md:hidden flex h-9 w-9 items-center justify-center rounded-xl bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300 hover:text-red-600"
-              aria-label="Sign out"
-            >
-              <LogOut size={16} />
-            </button>
-
-            {/* Desktop User Avatar */}
-            <div
-              onClick={() => setTab('profile')}
-              className="hidden md:flex items-center gap-2 pl-3 border-l border-gray-200 dark:border-gray-800 cursor-pointer"
-            >
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-gray-900 to-gray-700 font-heading font-bold text-xs text-white overflow-hidden">
-                {data.profile?.avatar ? (
-                  <img src={data.profile.avatar} alt={userName} className="h-full w-full object-cover" />
-                ) : (
-                  userInitials
-                )}
-              </div>
-            </div>
           </div>
-        </header>
+        </aside>
 
-        {/* Page Content View */}
-        <main className="flex-1 p-4 md:p-8 max-w-[1560px] mx-auto w-full">
-          {tab === 'dashboard' && (
-            <DashboardOverview
-              summary={summary}
-              holdings={data.holdings}
-              savings={data.savings}
-              activities={data.activities || []}
-              history={data.history || []}
-              expenses={data.expenses || []}
-              income={data.income || []}
-              userName={userName}
-              greeting={greeting}
-              todayFormatted={todayFormatted}
-              onAddHolding={() => setIsHoldingModalOpen(true)}
-              onAddSavings={() => setIsSavingsModalOpen(true)}
-              onTakeSnapshot={handleTakeSnapshot}
-              onNavigate={setTab}
-            />
-          )}
-
-          {tab === 'holdings' && (
-            <HoldingsTab
-              holdings={data.holdings}
-              onAdd={handleAddHolding}
-              onUpdatePrice={handleUpdateHoldingPrice}
-              onUpdateHolding={handleUpdateHolding}
-              onDelete={handleDeleteHolding}
-            />
-          )}
-
-          {tab === 'savings' && (
-            <SavingsTab
-              savings={data.savings}
-              onAdd={handleAddSavings}
-              onUpdateSaving={handleUpdateSaving}
-              onDelete={handleDeleteSavings}
-            />
-          )}
-
-          {tab === 'allocation' && (
-            <AllocationTab
-              holdings={data.holdings}
-              savings={data.savings}
-            />
-          )}
-
-          {tab === 'expenses' && (
-            <ExpenseTab
-              expenses={data.expenses || []}
-              income={data.income || []}
-              onAddExpense={handleAddExpense}
-              onUpdateExpense={handleUpdateExpense}
-              onDeleteExpense={handleDeleteExpense}
-              onAddIncome={handleAddIncome}
-              onUpdateIncome={handleUpdateIncome}
-              onDeleteIncome={handleDeleteIncome}
-            />
-          )}
-
-          {tab === 'reports' && (
-            <ReportsTab
-              holdings={data.holdings}
-              savings={data.savings}
-            />
-          )}
-
-          {(tab === 'profile' || tab === 'settings') && (
-            <ProfileTab
-              data={data}
-              onReplaceAllData={handleReplaceAllData}
-              onResetAll={handleResetAll}
-              onUpdateProfile={handleUpdateProfile}
-              onLogout={handleLogout}
-              currentUser={currentUser}
-              theme={theme}
-              onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* ========================================================= */}
-      {/* MOBILE BOTTOM NAVIGATION BAR                              */}
-      {/* ========================================================= */}
-      <nav className="md:hidden mobile-bottom-nav" aria-label="Mobile Navigation">
-        {navItems
-          .filter((item) => ['dashboard', 'holdings', 'savings', 'allocation', 'expenses'].includes(item.id))
-          .map(({ id, label, icon: Icon }) => {
-            const active = tab === id
-            return (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`mobile-nav-item ${active ? 'active' : ''}`}
-              >
-                <Icon size={19} />
-                <span>{label}</span>
-              </button>
-            )
-          })}
-        <button
-          onClick={() => setTab('profile')}
-          className={`mobile-nav-item ${tab === 'profile' || tab === 'settings' ? 'active' : ''}`}
-        >
-          <User size={19} />
-          <span>Profile</span>
-        </button>
-      </nav>
-
-      {/* Global Modals for Add Positions */}
-      <HoldingModal
-        isOpen={isHoldingModalOpen}
-        onClose={() => setIsHoldingModalOpen(false)}
-        onSave={handleAddHolding}
-      />
-      <SavingsModal
-        isOpen={isSavingsModalOpen}
-        onClose={() => setIsSavingsModalOpen(false)}
-        onSave={handleAddSavings}
-      />
-
-      {/* Fixed Toast Notifications Container */}
-      {toasts.length > 0 && (
-        <aside
-          aria-label="Notifications"
-          className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0"
-        >
-          {toasts.map((toast) => {
-            const isSuccess = toast.type === 'success'
-            const isError = toast.type === 'error'
-            const isInfo = toast.type === 'info'
-
-            return (
-              <div
-                key={toast.id}
-                role="status"
-                className={`pointer-events-auto flex items-center justify-between gap-3 px-4 py-3 rounded-xl shadow-xl border backdrop-blur-md transition-all duration-200 ${
-                  isSuccess
-                    ? 'bg-emerald-950/90 border-emerald-500/30 text-emerald-200'
-                    : isError
-                    ? 'bg-rose-950/90 border-rose-500/30 text-rose-200'
-                    : 'bg-gray-900/90 border-gray-700/60 text-gray-200'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 text-xs font-medium leading-relaxed">
-                  {isSuccess && <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />}
-                  {isError && <AlertCircle size={16} className="text-rose-400 shrink-0" />}
-                  {isInfo && <Info size={16} className="text-blue-400 shrink-0" />}
-                  <span>{toast.message}</span>
-                </div>
-                <button
-                  onClick={() => dismissToast(toast.id)}
-                  aria-label="Dismiss notification"
-                  className="text-gray-400 hover:text-white transition-colors p-1 rounded-lg hover:bg-white/10 shrink-0"
-                >
-                  <X size={14} />
+        <div className="min-w-0 flex-1">
+          {/* Mobile top bar */}
+          <header className="pt-safe sticky top-0 z-30 border-b border-line/70 bg-paper/90 backdrop-blur-md md:hidden">
+            <div className="flex h-14 items-center justify-between px-4">
+              <h1 className="text-xl font-extrabold tracking-tight">{TITLES[tab]}</h1>
+              <div className="flex items-center gap-1">
+                <SyncIcon state={syncState} onClick={syncNow} />
+                <button type="button" onClick={() => go('profile')} aria-label="Profile and settings" className="rounded-full p-1">
+                  <Avatar src={avatar} name={userName} size={32} />
                 </button>
               </div>
-            )
-          })}
-        </aside>
-      )}
-    </div>
+            </div>
+          </header>
+
+          <main className="mx-auto w-full max-w-[1120px] px-4 pb-[calc(104px+env(safe-area-inset-bottom,0px))] pt-4 md:px-10 md:pb-16 md:pt-9">
+            <Suspense fallback={<ScreenLoading />}>{screen}</Suspense>
+          </main>
+        </div>
+
+        {/* Mobile bottom navigation */}
+        <nav aria-label="Main" className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 backdrop-blur-md md:hidden">
+          <div className="mx-auto grid h-16 max-w-md grid-cols-5 items-center">
+            {NAV.slice(0, 2).map((item) => (
+              <BottomLink key={item.id} item={item} active={tab === item.id} onClick={() => go(item.id)} />
+            ))}
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={addTransaction}
+                aria-label="Add transaction"
+                className="-mt-6 flex h-14 w-14 items-center justify-center rounded-full bg-brand text-white shadow-lift ring-4 ring-paper transition-transform active:scale-95"
+              >
+                <Plus size={26} strokeWidth={2.4} aria-hidden="true" />
+              </button>
+            </div>
+            {NAV.slice(2).map((item) => (
+              <BottomLink key={item.id} item={item} active={tab === item.id} onClick={() => go(item.id)} />
+            ))}
+          </div>
+        </nav>
+
+        {/* Sheets */}
+        <TransactionSheet
+          open={sheet?.type === 'transaction'}
+          spec={sheet?.type === 'transaction' ? sheet : null}
+          data={data}
+          onClose={closeSheet}
+          onSave={saveTransaction}
+          onDelete={deleteTransaction}
+          onImport={() => openSheet({ type: 'import' })}
+        />
+        <BudgetSheet open={sheet?.type === 'budget'} month={sheet?.month || thisMonth} data={data} onClose={closeSheet} onSave={saveBudget} onRemove={removeBudget} />
+        {sheet?.type === 'import' && (
+          <Suspense fallback={null}>
+            <ImportSheet open data={data} onClose={closeSheet} onImport={importTransactions} />
+          </Suspense>
+        )}
+        <HoldingSheet open={sheet?.type === 'holding'} record={sheet?.record} onClose={closeSheet} onSave={actions.saveHolding} onDelete={actions.deleteHolding} />
+        <SavingsSheet open={sheet?.type === 'saving'} record={sheet?.record} onClose={closeSheet} onSave={actions.saveSaving} onDelete={actions.deleteSaving} />
+        <ProfileSheet open={sheet?.type === 'profile'} profile={data.profile} email={currentUser.email} onClose={closeSheet} onSave={updateProfile} />
+
+        <ConfirmDialog state={confirmState} onResolve={resolveConfirm} />
+        <Toasts toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </UIContext.Provider>
   )
 }
 
-/**
- * ====================================================================
- * DASHBOARD OVERVIEW COMPONENT (Desktop & Mobile Optimized)
- * ====================================================================
- */
-function DashboardOverview({
-  summary,
-  holdings,
-  savings,
-  activities,
-  history,
-  expenses = [],
-  income = [],
-  userName,
-  greeting,
-  todayFormatted,
-  onAddHolding,
-  onAddSavings,
-  onTakeSnapshot,
-  onNavigate
-}) {
-  const [chartPeriod, setChartPeriod] = useState('ALL')
-  const isPositive = summary.gain >= 0
-
-  // Monthly Cash Flow for Overview (current month)
-  const monthlyCashFlow = useMemo(() => {
-    return computeCashFlowSummary(income, expenses, 'This Month')
-  }, [income, expenses])
-
-  // Asset allocation categories for donut
-  const allocation = useMemo(() => {
-    const list = []
-    const stockVal = holdings.filter((h) => h.type === 'Stock').reduce((s, h) => s + (h.qty * h.current), 0)
-    const mfVal = holdings.filter((h) => h.type === 'Mutual Fund').reduce((s, h) => s + (h.qty * h.current), 0)
-    const otherHoldingsVal = holdings.filter((h) => !['Stock', 'Mutual Fund'].includes(h.type)).reduce((s, h) => s + (h.qty * h.current), 0)
-    const savingsVal = savings.reduce((s, item) => s + (item.amount || 0), 0)
-
-    if (stockVal > 0) list.push({ name: 'Stocks', value: stockVal, color: '#f97316' })
-    if (mfVal > 0) list.push({ name: 'Mutual Funds', value: mfVal, color: '#fb923c' })
-    if (savingsVal > 0) list.push({ name: 'Savings & FDs', value: savingsVal, color: '#10b981' })
-    if (otherHoldingsVal > 0) list.push({ name: 'Other Assets', value: otherHoldingsVal, color: '#64748b' })
-
-    return list
-  }, [holdings, savings])
-
-  // Performance chart timeline: uses actual recorded snapshots or buy dates
-  const timelineData = useMemo(() => {
-    if (history && history.length >= 2) {
-      return history.map((item) => ({
-        label: item.date,
-        value: item.netWorth,
-        invested: item.invested
-      }))
-    }
-
-    // Baseline fallback representing the user's current baseline portfolio
-    return [
-      { label: 'Start', value: summary.invested + summary.savings, invested: summary.invested },
-      { label: 'Current', value: summary.netWorth, invested: summary.invested }
-    ]
-  }, [history, summary])
-
-  // Upcoming FD Maturities (next 60 days)
-  const upcomingMaturities = useMemo(() => {
-    return savings
-      .filter((s) => s.maturity)
-      .map((s) => ({
-        ...s,
-        daysRemaining: getDaysRemaining(s.maturity)
-      }))
-      .sort((a, b) => (a.daysRemaining ?? 9999) - (b.daysRemaining ?? 9999))
-      .slice(0, 3)
-  }, [savings])
-
-  // Top positions preview
-  const topHoldings = useMemo(() => {
-    return [...holdings]
-      .sort((a, b) => (b.qty * b.current) - (a.qty * a.current))
-      .slice(0, 4)
-  }, [holdings])
-
+function SideLink({ item, active, onClick }) {
+  const Icon = item.icon
   return (
-    <div className="space-y-6">
-      {/* Top Greeting & Date Header */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-            {todayFormatted}
-          </p>
-          <h2 className="font-heading text-2xl sm:text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white mt-0.5">
-            {greeting}, {userName}
-          </h2>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Here is your live personal wealth and asset overview.
-          </p>
-        </div>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      className={cx(
+        'flex h-11 items-center gap-3 rounded-xl px-3 text-[15px] font-bold transition-colors',
+        active
+          ? 'bg-brand/15 text-brand border border-brand/25'
+          : 'text-muted hover:bg-sunken/70 hover:text-ink border border-transparent'
+      )}
+    >
+      <Icon size={19} strokeWidth={active ? 2.4 : 2} aria-hidden="true" />
+      {item.label}
+    </button>
+  )
+}
 
-        {/* Snapshot / Quick Action Buttons */}
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          <button
-            onClick={onTakeSnapshot}
-            className="btn-secondary text-xs py-2 px-3"
-            title="Save a historical snapshot of your net worth today"
-          >
-            <Camera size={14} />
-            <span>Record Snapshot</span>
-          </button>
-          <button
-            onClick={onAddHolding}
-            className="btn-primary text-xs py-2 px-3.5"
-          >
-            <Plus size={14} />
-            <span>+ Position</span>
-          </button>
-        </div>
-      </div>
+function BottomLink({ item, active, onClick }) {
+  const Icon = item.icon
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      className={cx('flex h-full flex-col items-center justify-center gap-1 text-[11px] font-bold', active ? 'text-brand' : 'text-faint')}
+    >
+      <Icon size={22} strokeWidth={active ? 2.4 : 2} aria-hidden="true" />
+      {item.label}
+    </button>
+  )
+}
 
-      {/* ========================================================= */}
-      {/* ROW 1: HERO NET WORTH CARD + STAT CARDS                  */}
-      {/* ========================================================= */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Total Net Worth Hero Card */}
-        <div className="crm-card-hero p-6 lg:col-span-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">
-                Total Net Worth
-              </span>
-              <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-md">
-                INR (₹)
-              </span>
-            </div>
-            <div className="mt-4">
-              <span className="font-heading text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-                {fmtINR(summary.netWorth)}
-              </span>
-            </div>
-            <div className="mt-3 flex items-center gap-2">
-              <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${
-                isPositive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
-              }`}>
-                {isPositive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
-                {isPositive ? '+' : ''}{fmtINR(summary.gain)} ({isPositive ? '+' : ''}{summary.gainPercent.toFixed(1)}%)
-              </span>
-              <span className="text-xs text-gray-400">all-time returns</span>
-            </div>
-          </div>
+const SYNC_COPY = {
+  synced: { icon: Cloud, label: 'Synced', tone: 'text-muted' },
+  syncing: { icon: RefreshCw, label: 'Syncing', tone: 'text-muted', spin: true },
+  offline: { icon: CloudOff, label: 'Offline, saved on this device', tone: 'text-amber' },
+  error: { icon: AlertTriangle, label: 'Sync failed, tap to retry', tone: 'text-brick' }
+}
 
-          <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between text-xs text-gray-300">
-            <div>
-              <span className="text-[10px] uppercase tracking-wider text-gray-400 block">Invested Market</span>
-              <strong className="font-heading font-bold text-white text-sm">{fmtINR(summary.invested)}</strong>
-            </div>
-            <div>
-              <span className="text-[10px] uppercase tracking-wider text-gray-400 block">Liquid &amp; FDs</span>
-              <strong className="font-heading font-bold text-white text-sm">{fmtINR(summary.savings)}</strong>
-            </div>
-            <button
-              onClick={() => onNavigate('allocation')}
-              className="flex items-center gap-1 text-orange-400 hover:text-orange-300 font-semibold"
-            >
-              <span>View mix</span>
-              <ChevronRight size={14} />
-            </button>
-          </div>
-        </div>
+function SyncBadge({ state, onClick }) {
+  const s = SYNC_COPY[state] || SYNC_COPY.synced
+  const Icon = s.icon
+  return (
+    <button type="button" onClick={onClick} title="Sync now" className={cx('flex h-10 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold hover:bg-sunken', s.tone)}>
+      <Icon size={18} className={s.spin ? 'animate-spin' : undefined} aria-hidden="true" />
+      <span className="truncate">{s.label}</span>
+    </button>
+  )
+}
 
-        {/* 3 Companion Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 lg:col-span-7">
-          <div className="crm-card p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span className="font-bold uppercase tracking-wider">Invested Capital</span>
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-orange-50 text-orange-600 dark:bg-orange-950/40 dark:text-orange-400">
-                  <WalletCards size={15} />
-                </div>
-              </div>
-              <p className="font-heading font-extrabold text-2xl text-gray-900 dark:text-white mt-3">
-                {fmtINR(summary.invested)}
-              </p>
-            </div>
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 text-xs text-gray-500">
-              <span>{holdings.length} active positions</span>
-            </div>
-          </div>
+function SyncIcon({ state, onClick }) {
+  const s = SYNC_COPY[state] || SYNC_COPY.synced
+  return <IconButton icon={s.icon} label={`${s.label}. Sync now`} onClick={onClick} className={cx(s.tone, s.spin && '[&_svg]:animate-spin')} size={38} iconSize={18} />
+}
 
-          <div className="crm-card p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span className="font-bold uppercase tracking-wider">Current Holdings</span>
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400">
-                  <TrendingUp size={15} />
-                </div>
-              </div>
-              <p className="font-heading font-extrabold text-2xl text-gray-900 dark:text-white mt-3">
-                {fmtINR(summary.current)}
-              </p>
-            </div>
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between text-xs">
-              <span className="text-gray-500">Unrealized P&amp;L</span>
-              <span className={`font-bold ${isPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                {isPositive ? '+' : ''}{fmtINR(summary.gain)}
-              </span>
-            </div>
-          </div>
-
-          <div className="crm-card p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span className="font-bold uppercase tracking-wider">Savings &amp; FDs</span>
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400">
-                  <Landmark size={15} />
-                </div>
-              </div>
-              <p className="font-heading font-extrabold text-2xl text-gray-900 dark:text-white mt-3">
-                {fmtINR(summary.savings)}
-              </p>
-            </div>
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 text-xs text-gray-500">
-              <span>{savings.length} accounts &amp; deposits</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ========================================================= */}
-      {/* MONTHLY CASH FLOW SUMMARY SECTION                         */}
-      {/* ========================================================= */}
-      <section className="crm-card p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 mb-4 border-b border-gray-100 dark:border-gray-800 gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-orange-50 text-orange-600 dark:bg-orange-950/40 dark:text-orange-400">
-              <Receipt size={16} />
-            </div>
-            <div>
-              <h3 className="font-heading text-sm font-bold text-gray-900 dark:text-white">
-                Monthly Cash Flow
-              </h3>
-              <p className="text-[11px] text-gray-400">
-                Income inflows, living expenses, and cash savings rate for this month
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() => onNavigate('expenses')}
-            className="flex items-center gap-1 text-xs font-semibold text-orange-600 hover:text-orange-500 dark:text-orange-400 self-start sm:self-auto"
-          >
-            <span>View Expenses</span>
-            <ChevronRight size={14} />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-1">
-              Monthly Income
-            </span>
-            <p className="font-heading font-extrabold text-lg text-emerald-600 dark:text-emerald-400">
-              {fmtINR(monthlyCashFlow.totalIncome)}
-            </p>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">
-              {monthlyCashFlow.filteredIncome.length} recorded inflows
-            </span>
-          </div>
-
-          <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-1">
-              Monthly Expenses
-            </span>
-            <p className="font-heading font-extrabold text-lg text-red-600 dark:text-red-400">
-              {fmtINR(monthlyCashFlow.totalExpenses)}
-            </p>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">
-              {monthlyCashFlow.filteredExpenses.length} transactions
-            </span>
-          </div>
-
-          <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-1">
-              Net Cash Flow
-            </span>
-            <p
-              className={`font-heading font-extrabold text-lg ${
-                monthlyCashFlow.remainingBalance >= 0
-                  ? 'text-gray-900 dark:text-white'
-                  : 'text-red-600 dark:text-red-400'
-              }`}
-            >
-              {fmtINR(monthlyCashFlow.remainingBalance)}
-            </p>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">
-              {monthlyCashFlow.totalIncome > 0
-                ? `${monthlyCashFlow.savingsRate.toFixed(1)}% savings rate`
-                : 'No income recorded this month'}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* ========================================================= */}
-      {/* ROW 2: PERFORMANCE CHART + ASSET ALLOCATION DONUT         */}
-      {/* ========================================================= */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Performance Chart Card */}
-        <section className="crm-card p-6 lg:col-span-7">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5">
-            <div>
-              <h3 className="font-heading font-bold text-base text-gray-900 dark:text-white">
-                Portfolio Performance
-              </h3>
-              <p className="text-xs text-gray-400">
-                {history.length >= 2 ? 'Net worth progression over time' : 'Current portfolio baseline (Record daily snapshots to track trend)'}
-              </p>
-            </div>
-
-            {/* Date Range Selector */}
-            <div className="flex items-center gap-1 rounded-xl bg-gray-100 p-1 dark:bg-gray-800 self-start sm:self-auto">
-              {['1M', '3M', '6M', '1Y', 'ALL'].map((period) => (
-                <button
-                  key={period}
-                  onClick={() => setChartPeriod(period)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
-                    chartPeriod === period
-                      ? 'bg-white text-orange-600 shadow-sm dark:bg-gray-700 dark:text-orange-400'
-                      : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                  }`}
-                >
-                  {period}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {holdings.length === 0 && savings.length === 0 ? (
-            <div className="h-64 w-full flex flex-col items-center justify-center text-center p-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gray-100 dark:bg-gray-800 text-gray-400 mb-3">
-                <TrendingUp size={24} />
-              </div>
-              <h4 className="font-heading font-bold text-sm text-gray-800 dark:text-gray-200">
-                No performance history yet
-              </h4>
-              <p className="text-xs text-gray-400 mt-1 max-w-sm">
-                Add your first investment position or deposit to start tracking portfolio growth.
-              </p>
-              <button
-                onClick={onAddHolding}
-                className="btn-primary text-xs py-2 px-4 mt-4 font-bold"
-              >
-                + Add Investment
-              </button>
-            </div>
-          ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={timelineData} margin={{ top: 10, right: 10, left: 10, bottom: 10 }}>
-                  <defs>
-                    <linearGradient id="orangeTrend" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#f97316" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#f97316" stopOpacity={0.0} />
-                    </linearGradient>
-                  </defs>
-                  <XAxis
-                    dataKey="label"
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fontSize: 11, fill: '#888' }}
-                  />
-                  <YAxis
-                    tickFormatter={(val) => `₹${(val / 1000).toFixed(0)}k`}
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fontSize: 10, fill: '#888' }}
-                    domain={['auto', 'auto']}
-                  />
-                  <Tooltip
-                    formatter={(value) => [fmtINR(value), 'Portfolio Value']}
-                    contentStyle={{
-                      backgroundColor: 'rgba(17, 24, 39, 0.9)',
-                      borderRadius: '12px',
-                      border: 'none',
-                      color: '#fff',
-                      fontSize: '12px'
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    stroke="#f97316"
-                    strokeWidth={2.5}
-                    fillOpacity={1}
-                    fill="url(#orangeTrend)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </section>
-
-        {/* Asset Allocation Donut Card */}
-        <section className="crm-card p-6 lg:col-span-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="font-heading font-bold text-base text-gray-900 dark:text-white">
-                Asset Allocation
-              </h3>
-              <p className="text-xs text-gray-400">Total distribution</p>
-            </div>
-            <button
-              onClick={() => onNavigate('allocation')}
-              className="text-xs font-semibold text-orange-600 hover:text-orange-500 dark:text-orange-400 flex items-center gap-1"
-            >
-              <span>Details</span>
-              <ArrowUpRight size={13} />
-            </button>
-          </div>
-
-          {allocation.length > 0 ? (
-            <>
-              <div className="flex items-center justify-center my-auto py-2">
-                <div className="relative h-48 w-48">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={allocation}
-                        dataKey="value"
-                        nameKey="name"
-                        innerRadius={55}
-                        outerRadius={75}
-                        paddingAngle={3}
-                        stroke="none"
-                      >
-                        {allocation.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Total</span>
-                    <span className="font-heading font-extrabold text-sm text-gray-900 dark:text-white">
-                      {fmtINR(summary.netWorth, { compact: true })}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 space-y-2 border-t border-gray-100 pt-3 dark:border-gray-800">
-                {allocation.map((item) => {
-                  const pct = summary.netWorth > 0 ? (item.value / summary.netWorth) * 100 : 0
-                  return (
-                    <div key={item.name} className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                        <span className="text-gray-600 dark:text-gray-300 font-medium">{item.name}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <strong className="font-heading text-gray-900 dark:text-white">{fmtINR(item.value)}</strong>
-                        <span className="text-gray-400 text-[11px]">({pct.toFixed(0)}%)</span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </>
-          ) : (
-            <div className="my-auto py-12 flex flex-col items-center justify-center text-center p-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gray-100 dark:bg-gray-800 text-gray-400 mb-3">
-                <PieIcon size={24} />
-              </div>
-              <h4 className="font-heading font-bold text-sm text-gray-800 dark:text-gray-200">
-                No portfolio allocation yet
-              </h4>
-              <p className="text-xs text-gray-400 mt-1 max-w-xs">
-                Add shares, mutual funds, or deposits to view your asset diversification.
-              </p>
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* ========================================================= */}
-      {/* ROW 3: TOP HOLDINGS + UPCOMING MATURITIES + RECENT LOG    */}
-      {/* ========================================================= */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Top Holdings Widget */}
-        <section className="crm-card p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-heading font-bold text-sm text-gray-900 dark:text-white">
-              Top Holdings
-            </h3>
-            <button
-              onClick={() => onNavigate('holdings')}
-              className="text-xs font-semibold text-orange-600 hover:text-orange-500 dark:text-orange-400"
-            >
-              View all ({holdings.length})
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {topHoldings.map((h) => {
-              const val = h.qty * h.current
-              const invested = h.qty * h.buy
-              const pnl = val - invested
-              const pos = pnl >= 0
-
-              return (
-                <div key={h.id} className="flex items-center justify-between rounded-xl bg-gray-50 p-2.5 dark:bg-gray-800/40 text-xs">
-                  <div>
-                    <strong className="font-heading font-bold text-gray-900 dark:text-white block">
-                      {h.name}
-                    </strong>
-                    <span className="text-[10px] text-gray-400">{h.qty} units · {h.type}</span>
-                  </div>
-                  <div className="text-right">
-                    <strong className="font-heading font-bold text-gray-900 dark:text-white block">
-                      {fmtINR(val)}
-                    </strong>
-                    <span className={`font-semibold text-[11px] ${pos ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                      {pos ? '+' : ''}{fmtINR(pnl)}
-                    </span>
-                  </div>
-                </div>
-              )
-            })}
-            {topHoldings.length === 0 && (
-              <p className="py-6 text-center text-xs text-gray-400">No holdings yet</p>
-            )}
-          </div>
-        </section>
-
-        {/* Upcoming FD Maturities Widget */}
-        <section className="crm-card p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-heading font-bold text-sm text-gray-900 dark:text-white">
-              Upcoming Maturities
-            </h3>
-            <button
-              onClick={() => onNavigate('savings')}
-              className="text-xs font-semibold text-orange-600 hover:text-orange-500 dark:text-orange-400"
-            >
-              View FDs
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {upcomingMaturities.map((item) => (
-              <div key={item.id} className="flex items-center justify-between rounded-xl bg-gray-50 p-2.5 dark:bg-gray-800/40 text-xs">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-100 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400">
-                    <Clock size={15} />
-                  </div>
-                  <div>
-                    <strong className="font-heading font-bold text-gray-900 dark:text-white block">
-                      {item.name}
-                    </strong>
-                    <span className="text-[10px] text-gray-400">{fmtINR(item.amount)}</span>
-                  </div>
-                </div>
-                <div>
-                  {item.daysRemaining !== null ? (
-                    <span className={item.daysRemaining <= 30 ? (item.daysRemaining < 0 ? 'badge-red' : 'badge-orange') : 'badge-neutral'}>
-                      {item.daysRemaining < 0 ? 'Matured' : `${item.daysRemaining}d left`}
-                    </span>
-                  ) : (
-                    <span className="badge-neutral">Active</span>
-                  )}
-                </div>
-              </div>
-            ))}
-            {upcomingMaturities.length === 0 && (
-              <p className="py-6 text-center text-xs text-gray-400">No upcoming maturities scheduled</p>
-            )}
-          </div>
-        </section>
-
-        {/* Real Activity & Transaction Feed */}
-        <section className="crm-card p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-heading font-bold text-sm text-gray-900 dark:text-white">
-              Recent Activity
-            </h3>
-            <span className="text-xs text-gray-400">Audit trail</span>
-          </div>
-
-          <div className="space-y-2.5">
-            {activities.slice(0, 4).map((act) => (
-              <div key={act.id} className="flex items-center justify-between border-b border-gray-100 pb-2 last:border-none last:pb-0 dark:border-gray-800 text-xs">
-                <div>
-                  <strong className="font-heading font-bold text-gray-900 dark:text-white block">
-                    {act.title}
-                  </strong>
-                  <span className="text-[10px] text-gray-400">{act.subtitle}</span>
-                </div>
-                <div className="text-right">
-                  <span className={act.positive ? 'badge-green text-[10px]' : 'badge-neutral text-[10px]'}>
-                    {act.status}
-                  </span>
-                </div>
-              </div>
-            ))}
-            {activities.length === 0 && (
-              <p className="py-6 text-center text-xs text-gray-400">Activity log will record your actions</p>
-            )}
-          </div>
-        </section>
-      </div>
+function ScreenLoading() {
+  return (
+    <div className="flex items-center justify-center py-24 text-sm font-semibold text-muted">
+      <Loader2 size={16} className="mr-2 animate-spin" aria-hidden="true" />
+      Loading
     </div>
   )
 }

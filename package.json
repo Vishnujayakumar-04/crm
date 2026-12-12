@@ -1,7 +1,7 @@
 {
   "name": "portfolio-crm",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Portfolio CRM — Personal Wealth & Investment Manager",
   "author": "Portfolio CRM",
   "type": "module",
@@ -11,7 +11,7 @@
     "build": "npm run build --prefix frontend",
     "preview": "npm run preview --prefix frontend",
     "test": "npm test --prefix frontend && npm run check:shared",
-    "check:shared": "node -e \"const f=require('fs');const a=f.readFileSync('frontend/src/utils/portfolioSync.js','utf8'),b=f.readFileSync('mobile/src/utils/portfolioSync.js','utf8');if(a!==b){console.error('portfolioSync.js differs between frontend and mobile - copy one over the other');process.exit(1)}console.log('shared sync module in sync')\"",
+    "check:shared": "node scripts/check-shared.cjs",
     "electron:start": "electron .",
     "electron:dev": "electron . --dev",
     "build:win": "npm run build && electron-builder --win nsis",
@@ -33,7 +33,8 @@
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "frontend/public/icons/icon-512.png"
     },
     "nsis": {
       "oneClick": false,
@@ -43,9 +44,11 @@
       "shortcutName": "Portfolio CRM"
     }
   },
-  "dependencies": {},
   "devDependencies": {
     "electron": "^44.4.3",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
   }
 }

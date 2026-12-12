@@ -1,532 +1,315 @@
 import React, { useState } from 'react'
-import {
-  StyleSheet,
-  Text,
-  View,
-  TextInput,
-  TouchableOpacity,
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView
-} from 'react-native'
-import { loginMobile, signupMobile, sendMobilePasswordReset } from '../firebaseConfig'
+import { View, ScrollView, KeyboardAvoidingView, Platform } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Eye, EyeOff, Sun, Moon, Mail, Lock, User, Phone, MailCheck, Check } from 'lucide-react-native'
+import { useTheme, tint, radius } from '../ui/theme'
+import { Txt, Input, Button, LinkButton, IconButton } from '../ui/kit'
+import BrandMark from '../ui/BrandMark'
+import { loginMobile, signupMobile, sendMobilePasswordReset } from '../supabaseConfig'
 
-export default function AuthScreen({ onAuthSuccess }) {
-  const [isLogin, setIsLogin] = useState(true)
-  const [isForgot, setIsForgot] = useState(false)
-  const [fullName, setFullName] = useState('')
+function friendlyError(err) {
+  const msg = String(err?.message || '').toLowerCase()
+  if (msg.includes('already registered') || msg.includes('already been registered')) return 'An account already exists with this email. Sign in instead.'
+  if (msg.includes('invalid login credentials')) return 'Incorrect email or password. Please check and try again.'
+  if (msg.includes('email not confirmed')) return 'Please confirm your email address from your inbox before signing in.'
+  if (msg.includes('invalid email') || msg.includes('unable to validate email')) return 'Enter a valid email address.'
+  if (msg.includes('rate limit') || msg.includes('too many requests')) return 'Too many attempts. Wait a few minutes and try again.'
+  if (msg.includes('network') || msg.includes('failed to fetch')) return 'No internet connection. Connect and try again.'
+  if (msg.includes('at least 6 characters')) return 'Use a password with at least 6 characters.'
+  return err?.message || 'Something went wrong. Try again.'
+}
+
+// Same headings as the website's sign-in pages
+const TITLES = {
+  login: 'Welcome back',
+  signup: 'Create your account',
+  forgot: 'Reset your password',
+  sent: 'Check your email'
+}
+const SUBTITLES = {
+  login: "Sign in to see this month's money, spending and savings.",
+  signup: 'Set what you have for the month and see what is left, every day.',
+  forgot: 'Enter the email you signed up with and we will send you a link to set a new one.'
+}
+
+export default function AuthScreen() {
+  const { c, scheme, setPref } = useTheme()
+  const insets = useSafeAreaInsets()
+  const [mode, setMode] = useState('login') // login | signup | forgot | sent
+  const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
-  const [gender, setGender] = useState('Male')
-  const [dob, setDob] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [resetSent, setResetSent] = useState(false)
 
-  async function handleAction() {
+  const longEnough = password.length >= 6
+  const matches = confirm.length > 0 && password === confirm
+
+  function go(next) {
+    setMode(next)
     setError('')
+    setPassword('')
+    setConfirm('')
+    setShowPassword(false)
+  }
 
-    if (isForgot) {
-      if (!email.trim() || !email.includes('@')) {
-        setError('Please enter a valid registered email address.')
-        return
-      }
+  async function submit() {
+    if (loading) return
+    setError('')
+    const mail = email.trim()
+    if (mode === 'signup' && !name.trim()) return setError('Enter your name.')
+    if (!/^\S+@\S+\.\S+$/.test(mail)) return setError('Enter a valid email address.')
+    if (mode === 'forgot') {
       setLoading(true)
       try {
-        await sendMobilePasswordReset(email)
-        setResetSent(true)
+        await sendMobilePasswordReset(mail)
+        setMode('sent')
       } catch (err) {
-        setError(err.message || 'Failed to send reset link.')
+        setError(friendlyError(err))
       } finally {
         setLoading(false)
       }
       return
     }
-
-    if (!email.trim() || !email.includes('@')) {
-      setError('Please enter a valid email address.')
-      return
+    if (mode === 'login' && !password) return setError('Enter your password.')
+    if (mode === 'signup') {
+      if (!longEnough) return setError('Use a password with at least 6 characters.')
+      if (password !== confirm) return setError('The two passwords do not match.')
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long.')
-      return
-    }
-
-    if (!isLogin) {
-      if (!fullName.trim()) {
-        setError('Please enter your full name.')
-        return
-      }
-      if (!phone.trim()) {
-        setError('Please enter your phone number.')
-        return
-      }
-      if (!dob.trim()) {
-        setError('Please enter your date of birth (YYYY-MM-DD).')
-        return
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match.')
-        return
-      }
-    }
-
     setLoading(true)
     try {
-      if (isLogin) {
-        const user = await loginMobile(email, password)
-        if (onAuthSuccess) onAuthSuccess(user)
-      } else {
-        const user = await signupMobile(email, password, fullName, {
-          phone: phone.trim(),
-          gender,
-          dob: dob.trim()
-        })
-        if (onAuthSuccess) onAuthSuccess(user)
-      }
+      if (mode === 'login') await loginMobile(mail, password)
+      else await signupMobile(mail, password, name.trim(), { phone: phone.trim() })
+      // The app switches to the main screens through the auth listener
     } catch (err) {
-      const code = err.code || ''
-      if (code.includes('configuration-not-found') || code.includes('operation-not-allowed')) {
-        setError(
-          'Firebase Email/Password provider is disabled in Firebase Console. Go to Firebase Console -> Authentication -> Sign-in method -> Email/Password and toggle to Enabled.'
-        )
-      } else if (code.includes('email-already-in-use')) {
-        setError('An account with this email already exists. Please log in.')
-      } else if (code.includes('wrong-password') || code.includes('invalid-credential')) {
-        setError('Incorrect email or password. Please verify your credentials.')
-      } else if (code.includes('user-not-found')) {
-        setError('No account found with this email. Please sign up.')
-      } else {
-        setError(err.message || 'Authentication failed.')
-      }
-    } finally {
+      setError(friendlyError(err))
       setLoading(false)
     }
   }
 
+  const eye = (
+    <IconButton
+      icon={showPassword ? EyeOff : Eye}
+      label={showPassword ? 'Hide password' : 'Show password'}
+      size={38}
+      color={c.muted}
+      onPress={() => setShowPassword((v) => !v)}
+    />
+  )
+
+  const column = { maxWidth: 440, width: '100%', alignSelf: 'center' }
+
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.container}
-    >
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        {/* Branding Header */}
-        <View style={styles.brandContainer}>
-          <View style={styles.logoBadge}>
-            <Text style={styles.logoText}>P·</Text>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.paper }}>
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: insets.top + 14, paddingBottom: insets.bottom + 20 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Brand and theme switch */}
+        <View style={[column, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ borderRadius: 9, borderWidth: scheme === 'dark' ? 1 : 0, borderColor: c.line }}>
+              <BrandMark size={34} />
+            </View>
+            <Txt v="h3" style={{ fontSize: 17 }}>Portfolio CRM</Txt>
           </View>
-          <Text style={styles.brandTitle}>Portfolio CRM</Text>
-          <Text style={styles.brandSubtitle}>Personal Wealth &amp; Investment Manager</Text>
+          <IconButton
+            icon={scheme === 'dark' ? Sun : Moon}
+            label={scheme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+            color={c.muted}
+            onPress={() => setPref(scheme === 'dark' ? 'light' : 'dark')}
+          />
         </View>
 
-        {/* Auth Card */}
-        <View style={styles.card}>
-          {/* Segmented Switcher */}
-          {!isForgot && (
-            <View style={styles.tabSwitchContainer}>
-              <TouchableOpacity
-                onPress={() => { setIsLogin(true); setError('') }}
-                style={[styles.tabButton, isLogin && styles.tabButtonActive]}
-              >
-                <Text style={[styles.tabButtonText, isLogin && styles.tabButtonTextActive]}>
-                  Sign In
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => { setIsLogin(false); setError('') }}
-                style={[styles.tabButton, !isLogin && styles.tabButtonActive]}
-              >
-                <Text style={[styles.tabButtonText, !isLogin && styles.tabButtonTextActive]}>
-                  Create Account
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {isForgot && (
-            <View style={styles.forgotHeader}>
-              <Text style={styles.formTitle}>Reset Password</Text>
-              <Text style={styles.formSubtitle}>
-                Enter your email address to receive reset instructions.
-              </Text>
-            </View>
-          )}
-
-          {/* Error Banner */}
-          {error ? (
-            <View style={styles.errorBox}>
-              <Text style={styles.errorText}>{error}</Text>
-            </View>
-          ) : null}
-
-          {/* Success Banner for Password Reset */}
-          {resetSent ? (
-            <View style={styles.successBox}>
-              <Text style={styles.successText}>
-                Password reset link sent to {email}. Check your inbox or spam folder.
-              </Text>
-            </View>
-          ) : null}
-
-          {/* Full Name, Phone, Gender, and DOB for Signup */}
-          {!isLogin && !isForgot && (
-            <>
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>FULL NAME</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. Vishnu J"
-                  placeholderTextColor="#64748b"
-                  value={fullName}
-                  onChangeText={setFullName}
-                  autoCapitalize="words"
-                />
+        <View style={[column, { flex: 1, justifyContent: 'center', paddingVertical: 32 }]}>
+          {mode === 'sent' ? (
+            <View>
+              <View style={{ width: 52, height: 52, borderRadius: 16, backgroundColor: tint(c.leaf, 0.14), alignItems: 'center', justifyContent: 'center', marginBottom: 18 }}>
+                <MailCheck size={26} color={c.leaf} strokeWidth={2.1} />
               </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>PHONE NUMBER</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="+91 98765 43210"
-                  placeholderTextColor="#64748b"
-                  value={phone}
-                  onChangeText={setPhone}
-                  keyboardType="phone-pad"
-                  autoComplete="tel"
-                />
+              <Txt v="title" role="heading" style={{ fontSize: 28, lineHeight: 34 }}>{TITLES.sent}</Txt>
+              <Txt v="body" color="muted" style={{ marginTop: 8, lineHeight: 22 }}>
+                We sent a reset link to <Txt v="strong">{email.trim()}</Txt>. Open it to set a new password. If you do not see it, check your spam folder.
+              </Txt>
+              <Button label="Back to sign in" variant="secondary" onPress={() => go('login')} style={{ marginTop: 28 }} />
+              <View style={{ alignItems: 'center', marginTop: 18 }}>
+                <LinkButton label="Use a different email" onPress={() => go('forgot')} />
               </View>
+            </View>
+          ) : (
+            <View>
+              <Txt v="title" role="heading" style={{ fontSize: 28, lineHeight: 34 }}>{TITLES[mode]}</Txt>
+              <Txt v="body" color="muted" style={{ marginTop: 8, lineHeight: 22 }}>{SUBTITLES[mode]}</Txt>
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>GENDER</Text>
-                <View style={styles.tabSwitchContainer}>
-                  {['Male', 'Female', 'Other'].map((g) => (
-                    <TouchableOpacity
-                      key={g}
-                      onPress={() => setGender(g)}
-                      style={[styles.tabButton, gender === g && styles.tabButtonActive]}
-                    >
-                      <Text style={[styles.tabButtonText, gender === g && styles.tabButtonTextActive]}>
-                        {g}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+              {error ? (
+                <View
+                  role="alert"
+                  style={{ marginTop: 22, backgroundColor: tint(c.brick, 0.1), borderWidth: 1, borderColor: tint(c.brick, 0.28), borderRadius: radius.md, paddingVertical: 12, paddingHorizontal: 14 }}
+                >
+                  <Txt v="small" color="brick" style={{ fontWeight: '700' }}>{error}</Txt>
                 </View>
-              </View>
+              ) : null}
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>DATE OF BIRTH (YYYY-MM-DD)</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. 1995-08-24"
-                  placeholderTextColor="#64748b"
-                  value={dob}
-                  onChangeText={setDob}
-                />
-              </View>
-            </>
-          )}
+              <View style={{ marginTop: 6 }}>
+                {mode === 'signup' && (
+                  <AuthField label="Full name" icon={User}>
+                    <Input label="Full name" value={name} onChangeText={setName} placeholder="e.g. Vishnu J" autoCapitalize="words" textContentType="name" autoComplete="name" style={withIcon} />
+                  </AuthField>
+                )}
 
-          {/* Email Address */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>EMAIL ADDRESS</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="name@example.com"
-              placeholderTextColor="#64748b"
-              value={email}
-              onChangeText={setEmail}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              autoComplete="email"
-            />
-          </View>
+                <AuthField label={mode === 'forgot' ? 'Registered email address' : 'Email address'} icon={Mail}>
+                  <Input
+                    label={mode === 'forgot' ? 'Registered email address' : 'Email address'}
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="name@example.com"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    textContentType="emailAddress"
+                    autoComplete="email"
+                    onSubmitEditing={mode === 'forgot' ? submit : undefined}
+                    style={withIcon}
+                  />
+                </AuthField>
 
-          {/* Password (if not forgot) */}
-          {!isForgot && (
-            <View style={styles.inputGroup}>
-              <View style={styles.labelRow}>
-                <Text style={styles.label}>PASSWORD</Text>
-                {isLogin && (
-                  <TouchableOpacity onPress={() => { setIsForgot(true); setError('') }}>
-                    <Text style={styles.forgotLink}>Forgot password?</Text>
-                  </TouchableOpacity>
+                {mode === 'signup' && (
+                  <AuthField label="Phone number" icon={Phone} aside={<Txt v="small" color="faint">Optional</Txt>}>
+                    <Input label="Phone number" value={phone} onChangeText={setPhone} placeholder="+91 98765 43210" keyboardType="phone-pad" textContentType="telephoneNumber" autoComplete="tel" style={withIcon} />
+                  </AuthField>
+                )}
+
+                {mode === 'login' && (
+                  <AuthField label="Password" icon={Lock} aside={<LinkButton label="Forgot password?" onPress={() => go('forgot')} />} right={eye}>
+                    <Input
+                      label="Password"
+                      value={password}
+                      onChangeText={setPassword}
+                      placeholder="Your password"
+                      secureTextEntry={!showPassword}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      textContentType="password"
+                      autoComplete="current-password"
+                      onSubmitEditing={submit}
+                      style={withIconAndButton}
+                    />
+                  </AuthField>
+                )}
+
+                {mode === 'signup' && (
+                  <>
+                    <AuthField label="Create password" icon={Lock} right={eye}>
+                      <Input
+                        label="Create password"
+                        value={password}
+                        onChangeText={setPassword}
+                        placeholder="At least 6 characters"
+                        secureTextEntry={!showPassword}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        textContentType="newPassword"
+                        autoComplete="new-password"
+                        style={withIconAndButton}
+                      />
+                    </AuthField>
+                    <AuthField label="Confirm password" icon={Lock}>
+                      <Input
+                        label="Confirm password"
+                        value={confirm}
+                        onChangeText={setConfirm}
+                        placeholder="Type it again"
+                        secureTextEntry={!showPassword}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        textContentType="newPassword"
+                        autoComplete="new-password"
+                        onSubmitEditing={submit}
+                        style={withIcon}
+                      />
+                    </AuthField>
+                    {password.length > 0 && (
+                      <View style={{ marginTop: 14, gap: 8 }} aria-live="polite">
+                        <Requirement met={longEnough} label="At least 6 characters" />
+                        <Requirement met={matches} label="Both passwords match" />
+                      </View>
+                    )}
+                  </>
                 )}
               </View>
-              <View style={styles.passwordWrapper}>
-                <TextInput
-                  style={[styles.input, { flex: 1, paddingRight: 45 }]}
-                  placeholder="Min. 6 characters"
-                  placeholderTextColor="#64748b"
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                />
-                <TouchableOpacity
-                  onPress={() => setShowPassword(!showPassword)}
-                  style={styles.eyeButton}
-                >
-                  <Text style={styles.eyeText}>{showPassword ? 'Hide' : 'Show'}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
 
-          {/* Confirm Password for Signup */}
-          {!isLogin && !isForgot && (
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>CONFIRM PASSWORD</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Repeat password"
-                placeholderTextColor="#64748b"
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
+              <Button
+                label={
+                  loading
+                    ? { login: 'Signing in…', signup: 'Creating account…', forgot: 'Sending…' }[mode]
+                    : { login: 'Sign in', signup: 'Create account', forgot: 'Send reset link' }[mode]
+                }
+                disabled={loading}
+                onPress={submit}
+                style={{ marginTop: 26 }}
               />
+
+              {mode === 'signup' && (
+                <Txt v="small" color="faint" style={{ textAlign: 'center', marginTop: 14 }}>
+                  You can add your date of birth and more in Profile later.
+                </Txt>
+              )}
+              {mode === 'forgot' && (
+                <Button label="Back to sign in" variant="secondary" onPress={() => go('login')} style={{ marginTop: 12 }} />
+              )}
+
+              {mode !== 'forgot' && (
+                <View style={{ marginTop: 26, paddingTop: 20, borderTopWidth: 1, borderTopColor: c.line, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <Txt v="body" color="muted" style={{ fontSize: 14 }}>{mode === 'login' ? 'New here?' : 'Already have an account?'}</Txt>
+                  <LinkButton label={mode === 'login' ? 'Create account' : 'Sign in'} onPress={() => go(mode === 'login' ? 'signup' : 'login')} />
+                </View>
+              )}
             </View>
-          )}
-
-          {/* Submit Action Button */}
-          <TouchableOpacity
-            style={[styles.submitButton, loading && styles.submitButtonDisabled]}
-            onPress={handleAction}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color="#ffffff" size="small" />
-            ) : (
-              <Text style={styles.submitButtonText}>
-                {isForgot ? 'Send Reset Link' : isLogin ? 'Sign In to Portfolio' : 'Create Account'}
-              </Text>
-            )}
-          </TouchableOpacity>
-
-          {/* Cancel Forgot Password */}
-          {isForgot && (
-            <TouchableOpacity
-              style={styles.cancelButton}
-              onPress={() => { setIsForgot(false); setError(''); setResetSent(false) }}
-            >
-              <Text style={styles.cancelButtonText}>Return to Sign In</Text>
-            </TouchableOpacity>
           )}
         </View>
 
-        {/* Footer info */}
-        <Text style={styles.footerNote}>
-          Encrypted with Firebase Security • Cross-device sync enabled
-        </Text>
+        <Txt v="small" color="faint" style={[column, { textAlign: 'center' }]}>
+          Your records stay private to your account.
+        </Txt>
       </ScrollView>
     </KeyboardAvoidingView>
   )
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0d0f14'
-  },
-  scrollContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    padding: 24
-  },
-  brandContainer: {
-    alignItems: 'center',
-    marginBottom: 28
-  },
-  logoBadge: {
-    width: 54,
-    height: 54,
-    borderRadius: 18,
-    backgroundColor: '#f97316',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#f97316',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 10,
-    elevation: 8,
-    marginBottom: 12
-  },
-  logoText: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: '#ffffff'
-  },
-  brandTitle: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: '#ffffff',
-    letterSpacing: -0.5
-  },
-  brandSubtitle: {
-    fontSize: 12,
-    color: '#94a3b8',
-    marginTop: 4,
-    fontWeight: '500'
-  },
-  card: {
-    backgroundColor: '#181b22',
-    borderRadius: 24,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: '#262b35',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 16,
-    elevation: 6
-  },
-  tabSwitchContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#0d0f14',
-    borderRadius: 14,
-    padding: 4,
-    marginBottom: 20
-  },
-  tabButton: {
-    flex: 1,
-    paddingVertical: 10,
-    alignItems: 'center',
-    borderRadius: 10
-  },
-  tabButtonActive: {
-    backgroundColor: '#f97316'
-  },
-  tabButtonText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#94a3b8'
-  },
-  tabButtonTextActive: {
-    color: '#ffffff',
-    fontWeight: '700'
-  },
-  forgotHeader: {
-    marginBottom: 16
-  },
-  formTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#ffffff'
-  },
-  formSubtitle: {
-    fontSize: 12,
-    color: '#94a3b8',
-    marginTop: 4
-  },
-  errorBox: {
-    backgroundColor: 'rgba(239, 68, 68, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.3)',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16
-  },
-  errorText: {
-    color: '#fca5a5',
-    fontSize: 12,
-    lineHeight: 18
-  },
-  successBox: {
-    backgroundColor: 'rgba(16, 185, 129, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(16, 185, 129, 0.3)',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16
-  },
-  successText: {
-    color: '#6ee7b7',
-    fontSize: 12,
-    lineHeight: 18
-  },
-  inputGroup: {
-    marginBottom: 16
-  },
-  labelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6
-  },
-  label: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#94a3b8',
-    letterSpacing: 0.5,
-    marginBottom: 6
-  },
-  forgotLink: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#f97316'
-  },
-  input: {
-    backgroundColor: '#0d0f14',
-    borderWidth: 1,
-    borderColor: '#2d3340',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 14,
-    color: '#ffffff'
-  },
-  passwordWrapper: {
-    position: 'relative',
-    flexDirection: 'row',
-    alignItems: 'center'
-  },
-  eyeButton: {
-    position: 'absolute',
-    right: 14,
-    padding: 4
-  },
-  eyeText: {
-    fontSize: 12,
-    color: '#f97316',
-    fontWeight: '600'
-  },
-  submitButton: {
-    backgroundColor: '#f97316',
-    borderRadius: 14,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 8,
-    shadowColor: '#f97316',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4
-  },
-  submitButtonDisabled: {
-    opacity: 0.6
-  },
-  submitButtonText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '700'
-  },
-  cancelButton: {
-    marginTop: 12,
-    alignItems: 'center'
-  },
-  cancelButtonText: {
-    color: '#94a3b8',
-    fontSize: 13,
-    fontWeight: '600'
-  },
-  footerNote: {
-    textAlign: 'center',
-    color: '#64748b',
-    fontSize: 11,
-    marginTop: 24
-  }
-})
+const withIcon = { paddingLeft: 44 }
+const withIconAndButton = { paddingLeft: 44, paddingRight: 50 }
+
+/** Label row (with an optional item on the right), then the input with a leading icon and an optional trailing button. */
+function AuthField({ label, icon: Icon, aside, right, children }) {
+  const { c } = useTheme()
+  return (
+    <View style={{ marginTop: 18 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, minHeight: 20 }}>
+        <Txt v="label">{label}</Txt>
+        {aside || null}
+      </View>
+      <View>
+        {children}
+        <View pointerEvents="none" style={{ position: 'absolute', left: 14, top: 0, bottom: 0, justifyContent: 'center' }}>
+          <Icon size={18} color={c.faint} strokeWidth={2} />
+        </View>
+        {right ? <View style={{ position: 'absolute', right: 6, top: 0, bottom: 0, justifyContent: 'center' }}>{right}</View> : null}
+      </View>
+    </View>
+  )
+}
+
+function Requirement({ met, label }) {
+  const { c } = useTheme()
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }} aria-label={`${label} ${met ? '(done)' : '(not yet)'}`}>
+      <View style={{ width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: met ? tint(c.leaf, 0.16) : c.sunken }}>
+        {met ? <Check size={12} color={c.leaf} strokeWidth={3} /> : null}
+      </View>
+      <Txt v="small" color={met ? 'leaf' : 'faint'} style={{ fontWeight: '700' }}>{label}</Txt>
+    </View>
+  )
+}
